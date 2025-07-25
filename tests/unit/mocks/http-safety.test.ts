@@ -1,30 +1,30 @@
-import { describe, test, expect, beforeAll, mock, afterEach } from 'bun:test'
+import { afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { setupFetchMock } from '../../mocks/fetch-mock'
 
 describe('HTTP Mock Safety Tests', () => {
   let fetchCallLog: any[] = []
-  let originalFetch: typeof fetch
-  
+  let _originalFetch: typeof fetch
+
   beforeAll(() => {
-    originalFetch = global.fetch
+    _originalFetch = global.fetch
     setupFetchMock()
-    
+
     // Wrap the mock to log all calls
     const mockedFetch = global.fetch
     global.fetch = mock(async (url: string | URL, options?: RequestInit) => {
       const urlStr = url.toString()
       fetchCallLog.push({ url: urlStr, method: options?.method || 'GET' })
-      
+
       // Ensure we NEVER hit real domains
       if (urlStr.includes('example.com') && !urlStr.includes('example')) {
         throw new Error('SAFETY: Attempted to call real production API!')
       }
-      
+
       // Call the mocked fetch
       return mockedFetch(url, options)
     }) as any
   })
-  
+
   afterEach(() => {
     fetchCallLog = []
   })
@@ -33,31 +33,31 @@ describe('HTTP Mock Safety Tests', () => {
     test('should intercept all fetch calls', async () => {
       const response = await fetch('https://gerrit.example.com/a/accounts/self', {
         headers: {
-          'Authorization': `Basic ${btoa('test:test')}`
-        }
+          Authorization: `Basic ${btoa('test:test')}`,
+        },
       })
-      
+
       expect(fetchCallLog).toHaveLength(1)
       expect(fetchCallLog[0].url).toBe('https://gerrit.example.com/a/accounts/self')
       expect(response.status).toBe(200)
     })
 
     test('should reject real production URLs', async () => {
-      await expect(
-        fetch('https://gerrit.example.com/real/api')
-      ).rejects.toThrow('SAFETY: Attempted to call real production API!')
+      await expect(fetch('https://gerrit.example.com/real/api')).rejects.toThrow(
+        'SAFETY: Attempted to call real production API!',
+      )
     })
 
     test('should handle authentication without real credentials', async () => {
       const response = await fetch('https://gerrit.example.com/a/changes/12345', {
         headers: {
-          'Authorization': `Basic ${btoa('fake:credentials')}`
-        }
+          Authorization: `Basic ${btoa('fake:credentials')}`,
+        },
       })
-      
+
       expect(response.status).toBe(200)
       const text = await response.text()
-      expect(text).toContain(")]}'\n")  // Gerrit's XSSI prefix
+      expect(text).toContain(")]}'\n") // Gerrit's XSSI prefix
     })
 
     test('should mock review posting without real API', async () => {
@@ -66,13 +66,13 @@ describe('HTTP Mock Safety Tests', () => {
         {
           method: 'POST',
           headers: {
-            'Authorization': `Basic ${btoa('test:test')}`,
-            'Content-Type': 'application/json'
+            Authorization: `Basic ${btoa('test:test')}`,
+            'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ message: 'Test comment' })
-        }
+          body: JSON.stringify({ message: 'Test comment' }),
+        },
       )
-      
+
       expect(response.status).toBe(200)
       expect(fetchCallLog).toHaveLength(1)
       expect(fetchCallLog[0].method).toBe('POST')
@@ -82,12 +82,12 @@ describe('HTTP Mock Safety Tests', () => {
   describe('Mock data validation', () => {
     test('should return valid Gerrit response format', async () => {
       const response = await fetch('https://gerrit.example.com/a/changes/12345', {
-        headers: { 'Authorization': `Basic ${btoa('user:pass')}` }
+        headers: { Authorization: `Basic ${btoa('user:pass')}` },
       })
-      
+
       const text = await response.text()
       expect(text.startsWith(")]}'\n")).toBe(true)
-      
+
       // Remove XSSI prefix and parse JSON
       const json = JSON.parse(text.substring(5))
       expect(json).toHaveProperty('project')
@@ -97,7 +97,7 @@ describe('HTTP Mock Safety Tests', () => {
 
     test('should handle unauthorized requests correctly', async () => {
       const response = await fetch('https://gerrit.example.com/a/changes/12345')
-      
+
       expect(response.status).toBe(401)
       const text = await response.text()
       expect(text).toContain('Unauthorized')
@@ -110,34 +110,36 @@ describe('HTTP Mock Safety Tests', () => {
         'Simple comment',
         'Multi\nline\ncomment',
         '🤖: Emoji prefix comment',
-        'Comment with "quotes" and special <chars>'
+        'Comment with "quotes" and special <chars>',
       ]
-      
+
       for (const comment of testComments) {
         const response = await fetch(
           'https://gerrit.example.com/a/changes/12345/revisions/current/review',
           {
             method: 'POST',
             headers: {
-              'Authorization': `Basic ${btoa('user:pass')}`,
-              'Content-Type': 'application/json'
+              Authorization: `Basic ${btoa('user:pass')}`,
+              'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ message: comment })
-          }
+            body: JSON.stringify({ message: comment }),
+          },
         )
-        
+
         expect(response.status).toBe(200)
       }
-      
+
       // Verify all were mocked
-      expect(fetchCallLog.filter(call => call.method === 'POST')).toHaveLength(testComments.length)
+      expect(fetchCallLog.filter((call) => call.method === 'POST')).toHaveLength(
+        testComments.length,
+      )
     })
 
     test('should never expose real credentials in logs', () => {
       // Check that our fetch log doesn't contain real-looking credentials
-      fetchCallLog.forEach(call => {
+      fetchCallLog.forEach((call) => {
         const urlStr = JSON.stringify(call)
-        
+
         // These patterns should never appear in our test logs
         expect(urlStr).not.toMatch(/api[_-]?key/i)
         expect(urlStr).not.toMatch(/secret/i)
