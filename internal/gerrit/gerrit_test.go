@@ -1,0 +1,257 @@
+package gerrit
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestChangeIdentifierParsing(t *testing.T) {
+	validID := "I0123456789abcdef0123456789abcdef01234567"
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"12345", "12345"},
+		{"  12345  ", "12345"},
+		{validID, validID},
+		{"https://gerrit.example.com/c/my-proj/+/12345", "12345"},
+		{"https://gerrit.example.com/c/org/sub/proj/+/12345/3", "12345"},
+		{"https://gerrit.example.com/#/c/my-proj/+/12345/", "12345"},
+		{"https://gerrit.example.com/c/+/12345", "12345"},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeChangeIdentifier(tc.in)
+		if err != nil {
+			t.Errorf("NormalizeChangeIdentifier(%q) err = %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Errorf("NormalizeChangeIdentifier(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"", "0", "-5", "not-a-change", "I123"} {
+		if _, err := NormalizeChangeIdentifier(bad); err == nil {
+			t.Errorf("NormalizeChangeIdentifier(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestParseChangeInput(t *testing.T) {
+	cases := []struct {
+		in     string
+		wantID string
+		wantPS int
+	}{
+		{"12345", "12345", 0},
+		{"12345/3", "12345", 3},
+		{"12345:4", "12345", 4},
+		{"https://gerrit.example.com/c/proj/+/12345/2", "12345", 2},
+		{"https://gerrit.example.com/c/proj/+/12345", "12345", 0},
+	}
+	for _, tc := range cases {
+		p := ParseChangeInput(tc.in)
+		if p.ChangeID != tc.wantID || p.PatchSet != tc.wantPS {
+			t.Errorf("ParseChangeInput(%q) = %+v, want {%q, %d}", tc.in, p, tc.wantID, tc.wantPS)
+		}
+	}
+}
+
+func TestBuildCommentThreadsCrossPatchsetResolution(t *testing.T) {
+	tr := true
+	fa := false
+	comments := []CommentInfo{
+		// Thread 1: opened PS1 unresolved=true, resolved PS3 unresolved=false -> RESOLVED
+		{ID: "t1_a", Path: "a.go", PatchSet: 1, Line: 10, Updated: "2026-01-01 10:00:00", Unresolved: &tr, Message: "fix"},
+		{ID: "t1_b", Path: "a.go", PatchSet: 3, Line: 10, InReplyTo: "t1_a", Updated: "2026-01-02 10:00:00", Unresolved: &fa, Message: "done"},
+		// Thread 2: opened PS1 unresolved=false, reopened PS2 unresolved=true -> UNRESOLVED
+		{ID: "t2_a", Path: "b.go", PatchSet: 1, Line: 5, Updated: "2026-01-01 10:00:00", Unresolved: &fa, Message: "nit"},
+		{ID: "t2_b", Path: "b.go", PatchSet: 2, Line: 5, InReplyTo: "t2_a", Updated: "2026-01-02 10:00:00", Unresolved: &tr, Message: "actually please fix"},
+		// Thread 3: standalone PS1 unresolved=true -> UNRESOLVED
+		{ID: "t3_a", Path: "/COMMIT_MSG", PatchSet: 1, Line: 2, Updated: "2026-01-01 09:00:00", Unresolved: &tr, Message: "typo"},
+		// Thread 4: 3-hop chain resolved then reopened then resolved -> RESOLVED
+		{ID: "t4_a", Path: "c.go", PatchSet: 1, Line: 1, Updated: "2026-01-01 08:00:00", Unresolved: &tr, Message: "one"},
+		{ID: "t4_b", Path: "c.go", PatchSet: 2, Line: 1, InReplyTo: "t4_a", Updated: "2026-01-02 08:00:00", Unresolved: &fa, Message: "two"},
+		{ID: "t4_c", Path: "c.go", PatchSet: 2, Line: 1, InReplyTo: "t4_b", Updated: "2026-01-03 08:00:00", Unresolved: &tr, Message: "three"},
+		{ID: "t4_d", Path: "c.go", PatchSet: 3, Line: 1, InReplyTo: "t4_c", Updated: "2026-01-04 08:00:00", Unresolved: &fa, Message: "four"},
+	}
+
+	unresolved := FilterUnresolvedThreads(comments)
+	gotIDs := map[string]bool{}
+	for _, c := range unresolved {
+		gotIDs[c.ID] = true
+	}
+
+	for _, want := range []string{"t2_a", "t2_b", "t3_a"} {
+		if !gotIDs[want] {
+			t.Errorf("expected %s in unresolved output, got %v", want, gotIDs)
+		}
+	}
+	for _, unwanted := range []string{"t1_a", "t1_b", "t4_a", "t4_b", "t4_c", "t4_d"} {
+		if gotIDs[unwanted] {
+			t.Errorf("did not expect resolved comment %s in unresolved output", unwanted)
+		}
+	}
+}
+
+func TestResolveReplyPreservesRawPathsAndCoordinates(t *testing.T) {
+	sc, ec := 2, 14
+	byPath := map[string][]CommentInfo{
+		"/COMMIT_MSG": {
+			{ID: "cm1", PatchSet: 2, Line: 4, Message: "reword"},
+		},
+		"/PATCHSET_LEVEL": {
+			{ID: "psl1", PatchSet: 3, Message: "general note"},
+		},
+		"src/app.go": {
+			{
+				ID:       "r1",
+				PatchSet: 1,
+				Line:     20,
+				Side:     "PARENT",
+				Range:    &CommentRange{StartLine: 18, EndLine: 20, StartCharacter: &sc, EndCharacter: &ec},
+				Message:  "check range",
+			},
+		},
+	}
+	idx := IndexCommentsByID(byPath)
+
+	// 1. /COMMIT_MSG preserved, targets PS2, unresolved defaults to false.
+	r1, err := ResolveReply(idx, "cm1", "Updated", "", 0, nil, "", nil)
+	if err != nil {
+		t.Fatalf("ResolveReply cm1: %v", err)
+	}
+	if r1.Path != "/COMMIT_MSG" || r1.Revision != "2" || r1.Input.Line != 4 {
+		t.Errorf("unexpected cm1 reply: %+v", r1)
+	}
+	if r1.Input.Unresolved == nil || *r1.Input.Unresolved != false {
+		t.Errorf("expected default unresolved=false, got %v", r1.Input.Unresolved)
+	}
+
+	// 2. /PATCHSET_LEVEL preserved, targets PS3, explicit unresolved=true.
+	tr := true
+	r2, err := ResolveReply(idx, "psl1", "Follow-up", "", 0, nil, "", &tr)
+	if err != nil {
+		t.Fatalf("ResolveReply psl1: %v", err)
+	}
+	if r2.Path != "/PATCHSET_LEVEL" || r2.Revision != "3" || r2.Input.Line != 0 {
+		t.Errorf("unexpected psl1 reply: %+v", r2)
+	}
+	if r2.Input.Unresolved == nil || !*r2.Input.Unresolved {
+		t.Errorf("expected explicit unresolved=true")
+	}
+
+	// 3. Range and Side inherited from parent on PS1.
+	r3, err := ResolveReply(idx, "r1", "Fixed", "", 0, nil, "", nil)
+	if err != nil {
+		t.Fatalf("ResolveReply r1: %v", err)
+	}
+	if r3.Revision != "1" || r3.Input.Side != "PARENT" || r3.Input.Range == nil || r3.Input.Range.StartLine != 18 || *r3.Input.Range.StartCharacter != 2 {
+		t.Errorf("expected inherited range/side/PS1, got %+v", r3)
+	}
+
+	// 4. Unknown ID fails.
+	if _, err := ResolveReply(idx, "nonexistent", "hi", "", 0, nil, "", nil); err == nil {
+		t.Error("expected error for missing comment ID")
+	}
+}
+
+func TestResolveBatchEntriesPreflightAndGrouping(t *testing.T) {
+	byPath := map[string][]CommentInfo{
+		"/COMMIT_MSG": {{ID: "id_ps1", PatchSet: 1, Line: 2, Message: "m1"}},
+		"a.go":        {{ID: "id_ps2", PatchSet: 2, Line: 15, Side: "REVISION", Message: "m2"}},
+	}
+	idx := IndexCommentsByID(byPath)
+
+	// Pre-flight failure if ANY reply ID is missing (must not partially succeed).
+	_, err := ResolveBatchEntries([]BatchEntry{
+		{InReplyTo: "id_ps1", Message: "ok"},
+		{InReplyTo: "bad_id_1", Message: "nope"},
+		{InReplyTo: "bad_id_2", Message: "nope2"},
+	}, idx, "")
+	if err == nil || !strings.Contains(err.Error(), "bad_id_1") || !strings.Contains(err.Error(), "bad_id_2") {
+		t.Fatalf("expected preflight error listing both bad IDs, got: %v", err)
+	}
+
+	// Grouping by target patch_set: PS1, PS2, and "current".
+	tr := true
+	batches, err := ResolveBatchEntries([]BatchEntry{
+		{File: "new.go", Line: 5, Message: "fresh comment", Unresolved: &tr},
+		{InReplyTo: "id_ps2", Message: "done on ps2"},
+		{InReplyTo: "id_ps1", Message: "done on ps1"},
+	}, idx, "Summary")
+	if err != nil {
+		t.Fatalf("ResolveBatchEntries failed: %v", err)
+	}
+	if len(batches) != 3 {
+		t.Fatalf("expected 3 revision batches (1, 2, current), got %d", len(batches))
+	}
+	if batches[0].Revision != "1" || batches[1].Revision != "2" || batches[2].Revision != "current" {
+		t.Errorf("unexpected revision order: %s, %s, %s", batches[0].Revision, batches[1].Revision, batches[2].Revision)
+	}
+	if batches[0].Review.Comments["/COMMIT_MSG"][0].Unresolved == nil || *batches[0].Review.Comments["/COMMIT_MSG"][0].Unresolved != false {
+		t.Errorf("expected reply default unresolved=false")
+	}
+	if batches[2].Review.Message != "Summary" {
+		t.Errorf("expected top-level message attached to current batch, got %q", batches[2].Review.Message)
+	}
+}
+
+func TestExtractDiffContextAndConvertUnified(t *testing.T) {
+	diff := &FileDiffContent{
+		Content: []DiffContentSection{
+			{AB: []string{"line1", "line2"}},
+			{A: []string{"old3"}, B: []string{"new3", "new4"}},
+			{AB: []string{"line5", "line6"}},
+		},
+	}
+	ctx := ExtractDiffContext(diff, 4, 1)
+	if ctx == nil || ctx.Line != "new4" || len(ctx.Before) != 1 || ctx.Before[0] != "new3" || len(ctx.After) != 1 || ctx.After[0] != "line5" {
+		t.Fatalf("unexpected diff context: %+v", ctx)
+	}
+	unified := ConvertToUnifiedDiff(diff, "foo.go")
+	if !strings.Contains(unified, "-old3") || !strings.Contains(unified, "+new4") {
+		t.Errorf("unexpected unified diff:\n%s", unified)
+	}
+}
+
+func TestClientRetriesGETNotPOST(t *testing.T) {
+	var getCalls, postCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			if getCalls.Add(1) < 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(")]}'\n{\"_account_id\":1,\"name\":\"Alice\"}"))
+			return
+		}
+		postCalls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	c := NewClientWith(srv.URL, "Basic dGVzdDp0ZXN0", nil)
+	c.retryBase = time.Millisecond
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+
+	acct, err := c.TestConnection(context.Background())
+	if err != nil {
+		t.Fatalf("GET should have retried and succeeded: %v", err)
+	}
+	if acct.Name != "Alice" || getCalls.Load() != 2 {
+		t.Errorf("unexpected GET retry behavior: acct=%+v calls=%d", acct, getCalls.Load())
+	}
+
+	if err := c.PostReview(context.Background(), "12345", ReviewInput{Message: "hi"}); err == nil {
+		t.Fatal("expected POST 503 to fail")
+	}
+	if postCalls.Load() != 1 {
+		t.Errorf("POST should NOT retry, got %d calls", postCalls.Load())
+	}
+}

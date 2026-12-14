@@ -1,0 +1,39 @@
+version: 2
+project_name: ger
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: ger
+    main: ./cmd/ger
+    binary: ger
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/aaronshaf/ger/internal/cli.Version=v{{ .Version }}
+
+archives:
+  - id: ger
+    formats: [tar.gz]
+    name_template: "ger_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github-native
+
+release:
+  draft: false

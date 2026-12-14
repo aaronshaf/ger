@@ -1,0 +1,363 @@
+// Package gerrit provides the Gerrit REST API client, data types, comment
+// thread resolution, diff helpers, and change identifier normalization.
+package gerrit
+
+// AccountInfo represents a Gerrit user account.
+type AccountInfo struct {
+	AccountID   int      `json:"_account_id,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Email       string   `json:"email,omitempty"`
+	Username    string   `json:"username,omitempty"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Inactive    bool     `json:"inactive,omitempty"`
+	Status      string   `json:"status,omitempty"`
+}
+
+// Label returns the best human-readable label for the account.
+func (a AccountInfo) Label() string {
+	switch {
+	case a.Name != "":
+		return a.Name
+	case a.Username != "":
+		return a.Username
+	case a.Email != "":
+		return a.Email
+	case a.AccountID != 0:
+		return "#" + itoa(a.AccountID)
+	default:
+		return "Unknown"
+	}
+}
+
+// ApprovalInfo represents a single user's vote on a label.
+type ApprovalInfo struct {
+	AccountInfo
+	Value                int              `json:"value,omitempty"`
+	PostSubmit           bool             `json:"post_submit,omitempty"`
+	PermittedVotingRange *VotingRangeInfo `json:"permitted_voting_range,omitempty"`
+	Date                 string           `json:"date,omitempty"`
+	Tag                  string           `json:"tag,omitempty"`
+}
+
+// VotingRangeInfo describes min/max values for a label vote.
+type VotingRangeInfo struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+// LabelInfo describes a review label on a change.
+type LabelInfo struct {
+	Approved     *AccountInfo      `json:"approved,omitempty"`
+	Rejected     *AccountInfo      `json:"rejected,omitempty"`
+	Recommended  *AccountInfo      `json:"recommended,omitempty"`
+	Disliked     *AccountInfo      `json:"disliked,omitempty"`
+	Value        *int              `json:"value,omitempty"`
+	DefaultValue int               `json:"default_value,omitempty"`
+	Blocking     bool              `json:"blocking,omitempty"`
+	Optional     bool              `json:"optional,omitempty"`
+	Description  string            `json:"description,omitempty"`
+	Values       map[string]string `json:"values,omitempty"`
+	All          []ApprovalInfo    `json:"all,omitempty"`
+}
+
+// Score computes the effective numeric score for a label, matching Gerrit's
+// precedence (approved/rejected/recommended/disliked/value).
+func (l *LabelInfo) Score() (int, bool) {
+	if l == nil {
+		return 0, false
+	}
+	if l.Approved != nil {
+		return 2, true
+	}
+	if l.Rejected != nil {
+		return -2, true
+	}
+	if l.Recommended != nil {
+		return 1, true
+	}
+	if l.Disliked != nil {
+		return -1, true
+	}
+	if l.Value != nil && *l.Value != 0 {
+		return *l.Value, true
+	}
+	return 0, false
+}
+
+// FileInfo describes a changed file in a revision.
+type FileInfo struct {
+	Status        string `json:"status,omitempty"`
+	LinesInserted int    `json:"lines_inserted,omitempty"`
+	LinesDeleted  int    `json:"lines_deleted,omitempty"`
+	SizeDelta     int    `json:"size_delta,omitempty"`
+	Size          int    `json:"size,omitempty"`
+	OldPath       string `json:"old_path,omitempty"`
+	Binary        bool   `json:"binary,omitempty"`
+}
+
+// GitPersonInfo describes an author or committer in a git commit.
+type GitPersonInfo struct {
+	Name  string `json:"name,omitempty"`
+	Email string `json:"email,omitempty"`
+	Date  string `json:"date,omitempty"`
+}
+
+// CommitParentInfo describes a parent commit.
+type CommitParentInfo struct {
+	Commit  string `json:"commit,omitempty"`
+	Subject string `json:"subject,omitempty"`
+}
+
+// CommitInfo describes a git commit returned by Gerrit.
+type CommitInfo struct {
+	Commit    string             `json:"commit,omitempty"`
+	Parents   []CommitParentInfo `json:"parents,omitempty"`
+	Author    *GitPersonInfo     `json:"author,omitempty"`
+	Committer *GitPersonInfo     `json:"committer,omitempty"`
+	Subject   string             `json:"subject,omitempty"`
+	Message   string             `json:"message,omitempty"`
+}
+
+// RevisionInfo describes a patchset revision of a change.
+type RevisionInfo struct {
+	Kind        string              `json:"kind,omitempty"`
+	Number      int                 `json:"_number"`
+	Created     string              `json:"created,omitempty"`
+	Uploader    *AccountInfo        `json:"uploader,omitempty"`
+	Ref         string              `json:"ref,omitempty"`
+	Description string              `json:"description,omitempty"`
+	Commit      *CommitInfo         `json:"commit,omitempty"`
+	Files       map[string]FileInfo `json:"files,omitempty"`
+}
+
+// MessageInfo describes a change-level review message.
+type MessageInfo struct {
+	ID             string       `json:"id"`
+	Message        string       `json:"message"`
+	Author         *AccountInfo `json:"author,omitempty"`
+	RealAuthor     *AccountInfo `json:"real_author,omitempty"`
+	Date           string       `json:"date"`
+	RevisionNumber int          `json:"_revision_number,omitempty"`
+	Tag            string       `json:"tag,omitempty"`
+}
+
+// ChangeInfo represents a Gerrit change.
+type ChangeInfo struct {
+	ID                     string                   `json:"id"`
+	Project                string                   `json:"project"`
+	Branch                 string                   `json:"branch"`
+	ChangeID               string                   `json:"change_id"`
+	Subject                string                   `json:"subject"`
+	Status                 string                   `json:"status"`
+	Created                string                   `json:"created,omitempty"`
+	Updated                string                   `json:"updated,omitempty"`
+	Submitted              string                   `json:"submitted,omitempty"`
+	Insertions             int                      `json:"insertions,omitempty"`
+	Deletions              int                      `json:"deletions,omitempty"`
+	Number                 int                      `json:"_number"`
+	Owner                  *AccountInfo             `json:"owner,omitempty"`
+	Labels                 map[string]*LabelInfo    `json:"labels,omitempty"`
+	Submittable            *bool                    `json:"submittable,omitempty"`
+	WorkInProgress         bool                     `json:"work_in_progress,omitempty"`
+	IsPrivate              bool                     `json:"is_private,omitempty"`
+	CurrentRevision        string                   `json:"current_revision,omitempty"`
+	Revisions              map[string]*RevisionInfo `json:"revisions,omitempty"`
+	Topic                  string                   `json:"topic,omitempty"`
+	Hashtags               []string                 `json:"hashtags,omitempty"`
+	Reviewers              map[string][]AccountInfo `json:"reviewers,omitempty"`
+	Mergeable              *bool                    `json:"mergeable,omitempty"`
+	UnresolvedCommentCount *int                     `json:"unresolved_comment_count,omitempty"`
+	TotalCommentCount      *int                     `json:"total_comment_count,omitempty"`
+	SubmitType             string                   `json:"submit_type,omitempty"`
+	Messages               []MessageInfo            `json:"messages,omitempty"`
+	MoreChanges            bool                     `json:"_more_changes,omitempty"`
+}
+
+// CurrentPatchSetNumber returns the current patchset number if known, or 0.
+func (c *ChangeInfo) CurrentPatchSetNumber() int {
+	if c == nil || c.CurrentRevision == "" || c.Revisions == nil {
+		return 0
+	}
+	if rev, ok := c.Revisions[c.CurrentRevision]; ok && rev != nil {
+		return rev.Number
+	}
+	return 0
+}
+
+// CommentRange specifies a multi-line or intra-line character range on a comment.
+type CommentRange struct {
+	StartLine      int  `json:"start_line"`
+	EndLine        int  `json:"end_line"`
+	StartCharacter *int `json:"start_character,omitempty"`
+	EndCharacter   *int `json:"end_character,omitempty"`
+}
+
+// Clone returns a deep copy of r.
+func (r *CommentRange) Clone() *CommentRange {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.StartCharacter != nil {
+		v := *r.StartCharacter
+		cp.StartCharacter = &v
+	}
+	if r.EndCharacter != nil {
+		v := *r.EndCharacter
+		cp.EndCharacter = &v
+	}
+	return &cp
+}
+
+// CommentInfo represents an inline or patchset-level comment returned by Gerrit.
+type CommentInfo struct {
+	ID              string        `json:"id"`
+	Path            string        `json:"path,omitempty"`
+	PatchSet        int           `json:"patch_set,omitempty"`
+	Side            string        `json:"side,omitempty"`
+	Line            int           `json:"line,omitempty"`
+	Range           *CommentRange `json:"range,omitempty"`
+	Message         string        `json:"message"`
+	Author          *AccountInfo  `json:"author,omitempty"`
+	Updated         string        `json:"updated,omitempty"`
+	Unresolved      *bool         `json:"unresolved,omitempty"`
+	InReplyTo       string        `json:"in_reply_to,omitempty"`
+	Tag             string        `json:"tag,omitempty"`
+	ChangeMessageID string        `json:"change_message_id,omitempty"`
+	CommitID        string        `json:"commit_id,omitempty"`
+}
+
+// CommentInput is an inline comment payload sent to Gerrit's Set Review API.
+type CommentInput struct {
+	Line       int           `json:"line,omitempty"`
+	Range      *CommentRange `json:"range,omitempty"`
+	Message    string        `json:"message"`
+	Side       string        `json:"side,omitempty"`
+	Unresolved *bool         `json:"unresolved,omitempty"`
+	InReplyTo  string        `json:"in_reply_to,omitempty"`
+}
+
+// ReviewInput is the payload for POST /a/changes/{id}/revisions/{rev}/review.
+type ReviewInput struct {
+	Message  string                    `json:"message,omitempty"`
+	Labels   map[string]int            `json:"labels,omitempty"`
+	Comments map[string][]CommentInput `json:"comments,omitempty"`
+}
+
+// ProjectInfo describes a Gerrit project.
+type ProjectInfo struct {
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+	Description string `json:"description,omitempty"`
+	State       string `json:"state,omitempty"`
+}
+
+// DiffFileMeta describes file metadata in a Gerrit file diff.
+type DiffFileMeta struct {
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	Lines       int    `json:"lines,omitempty"`
+}
+
+// DiffContentSection represents one chunk in a Gerrit file diff.
+type DiffContentSection struct {
+	A           []string `json:"a,omitempty"`
+	B           []string `json:"b,omitempty"`
+	AB          []string `json:"ab,omitempty"`
+	DueToRebase bool     `json:"due_to_rebase,omitempty"`
+	Skip        int      `json:"skip,omitempty"`
+}
+
+// FileDiffContent is the response from GET .../files/{file}/diff.
+type FileDiffContent struct {
+	MetaA           *DiffFileMeta        `json:"meta_a,omitempty"`
+	MetaB           *DiffFileMeta        `json:"meta_b,omitempty"`
+	Binary          bool                 `json:"binary,omitempty"`
+	ChangeType      string               `json:"change_type,omitempty"`
+	DiffHeader      []string             `json:"diff_header,omitempty"`
+	IntralineStatus string               `json:"intraline_status,omitempty"`
+	Content         []DiffContentSection `json:"content"`
+}
+
+// ReviewerListItem represents an item returned by GET /a/changes/{id}/reviewers.
+type ReviewerListItem struct {
+	AccountID int               `json:"_account_id,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Email     string            `json:"email,omitempty"`
+	Username  string            `json:"username,omitempty"`
+	Approvals map[string]string `json:"approvals,omitempty"`
+}
+
+// ReviewerInput is the payload for POST /a/changes/{id}/reviewers.
+type ReviewerInput struct {
+	Reviewer  string `json:"reviewer"`
+	State     string `json:"state,omitempty"`
+	Confirmed bool   `json:"confirmed,omitempty"`
+	Notify    string `json:"notify,omitempty"`
+}
+
+// ReviewerResult is the response from POST /a/changes/{id}/reviewers.
+type ReviewerResult struct {
+	Input     string        `json:"input"`
+	Reviewers []AccountInfo `json:"reviewers,omitempty"`
+	CCs       []AccountInfo `json:"ccs,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	Confirm   bool          `json:"confirm,omitempty"`
+}
+
+// SubmitInfo is the response from POST /a/changes/{id}/submit.
+type SubmitInfo struct {
+	Status   string `json:"status"`
+	ChangeID string `json:"change_id,omitempty"`
+}
+
+// GroupOptions holds group visibility options.
+type GroupOptions struct {
+	VisibleToAll *bool `json:"visible_to_all,omitempty"`
+}
+
+// GroupInfo describes a Gerrit group.
+type GroupInfo struct {
+	ID          string        `json:"id"`
+	Name        string        `json:"name,omitempty"`
+	URL         string        `json:"url,omitempty"`
+	Options     *GroupOptions `json:"options,omitempty"`
+	Description string        `json:"description,omitempty"`
+	GroupID     *int          `json:"group_id,omitempty"`
+	Owner       string        `json:"owner,omitempty"`
+	OwnerID     string        `json:"owner_id,omitempty"`
+	CreatedOn   string        `json:"created_on,omitempty"`
+}
+
+// GroupDetailInfo describes detailed Gerrit group information including members and subgroups.
+type GroupDetailInfo struct {
+	GroupInfo
+	Members  []AccountInfo `json:"members,omitempty"`
+	Includes []GroupInfo   `json:"includes,omitempty"`
+}
+
+// ListGroupsOptions configures GET /a/groups/.
+type ListGroupsOptions struct {
+	Owned   bool
+	Project string
+	User    string
+	Pattern string
+	Limit   int
+	Skip    int
+}
+
+// RebaseOptions configures POST /a/changes/{id}/revisions/current/rebase.
+type RebaseOptions struct {
+	Base           string
+	AllowConflicts bool
+}
+
+// MergedChangesOptions configures pagination for contribution analytics.
+type MergedChangesOptions struct {
+	After      string
+	Before     string
+	Repo       string
+	MaxResults int
+}

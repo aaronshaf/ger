@@ -1,105 +1,13 @@
-# Gerrit CLI Tool - Project Rules
+# Instructions for ger
 
-## Technology Stack
-- **Runtime**: Bun
-- **Language**: TypeScript with isolatedDeclarations: true
-- **CLI Framework**: Ink with ink-spinner and ink-text-input
-- **State Management**: Effect and Effect Schema
-- **Testing**: Bun test with MSW
-- **Database**: SQLite for local-first caching
-- **Linting**: oxlint
-- **Formatting**: Biome
-- **i18n**: i18next
+`ger` is a Go CLI for Gerrit Code Review (`module github.com/aaronshaf/ger`). Read
+[DEVELOPMENT.md](DEVELOPMENT.md) for layout and test commands and [CHANGELOG.md](CHANGELOG.md)
+for behavior changes.
 
-## Strict Requirements
-
-### Code Quality
-- **NO** implicit any or noExplicitAny in TypeScript
-- **MUST** use isolatedDeclarations: true in tsconfig.json
-- **ONLY** use .ts files (no .js/.jsx/.tsx files - this is a CLI tool)
-- **NEVER** use `as` typecasting except for `as const` or `as unknown`
-- **NEVER** use --no-verify flag with git commands
-- **NO** files over 700 lines (block in pre-commit/pre-push)
-- **WARN** for files over 500 lines (but don't block)
-
-### Testing & Coverage
-- **ENFORCE** minimum 80% code coverage
-- **RUN** all tests in pre-commit and pre-push hooks
-- **USE** MSW (Mock Service Worker) for all HTTP request mocking
-- **REQUIRE** meaningful integration tests for all commands that simulate full workflows
-- **IMPLEMENT** both unit tests and integration tests for every command modification/addition
-- **ENSURE** integration tests use realistic MSW handlers that match Gerrit API responses
-- **EXCLUDE** generated code and tmp/ from coverage
-
-### Security
-- **NEVER** commit sensitive data, API keys, or secrets
-- **NEVER** expose sensitive information in error messages
-- **USE** Effect Schema for all input validation
-- **IMPLEMENT** SQL injection prevention
-
-### Development Workflow
-- **RUN** type-checking in pre-commit and pre-push hooks
-- **RUN** oxlint in pre-commit and pre-push hooks
-- **RUN** biome formatter before commits
-- **RUN** `bun run build` after making changes to ensure compilation succeeds
-- **USE** ast-grep to enforce no `as` typecasting rule
-- **CHECK** file sizes in pre-commit and pre-push hooks
-- **EXCLUDE** generated code and tmp/ from all checks
-
-### Architecture Patterns
-- **USE** Effect for all service implementations
-- **USE** Effect Schema for all data models
-- **IMPLEMENT** cache-first strategy with SQLite
-- **USE** regional error boundaries for error handling
-- **FOLLOW** functional programming patterns with Effect
-
-### Testing Requirements for Commands
-- **UNIT TESTS**: Test individual functions, schemas, and utilities
-- **INTEGRATION TESTS**: Test complete command flows with mocked HTTP requests
-- **HTTP MOCKING**: Use MSW handlers with http.get/http.post patterns for mocking
-- **SCHEMA VALIDATION**: Ensure mocks return data that validates against Effect Schemas
-- **COMMAND COVERAGE**: Every command must have integration tests covering:
-  - Happy path execution
-  - Error handling (network errors, API errors, validation errors)
-  - Interactive UI behavior (where applicable)
-  - Cache behavior verification
-
-### Git Workflow
-- **USE** conventional commit messages
-- **CREATE** feature branches from main
-- **NEVER** commit directly to main
-- **INCLUDE** test coverage report in README.md
-
-### CLI Specific
-- **USE** Ink components for all UI
-- **IMPLEMENT** proper loading states with ink-spinner
-- **USE** ink-text-input for user input
-- **SUPPORT** internationalization with i18next
-- **PROVIDE** helpful error messages without sensitive data
-
-### File Organization
-- src/cli/ - Ink components and commands
-- src/services/ - Effect services
-- src/api/ - Gerrit API client
-- src/db/ - SQLite layer
-- src/schemas/ - Effect Schema definitions
-- src/i18n/ - Internationalization
-- tests/ - All test files
-- scripts/ - Build and hook scripts
-- docs/adr/ - Architecture Decision Records
-- docs/prd/ - Product Requirements Documents
-
-### Performance
-- **IMPLEMENT** efficient caching strategies
-- **USE** SQLite for offline-first functionality
-- **MINIMIZE** API calls through smart caching
-- **OPTIMIZE** bundle size for fast CLI startup
-
-## Commands
-- **show** - Comprehensive change information including metadata, diff, and all comments
-- **comment** - Post comments with piped input support for AI integration
-- **diff** - Get diffs with various formatting options
-- **comments** - View all comments on a change with context
-- **incoming/mine/abandon/open** - Change management commands
-
-Remember: This is a CLI tool, not a web app. No React components, no .tsx files, no Playwright tests.
+- Go code lives in `cmd/` and `internal/`. The old TypeScript/Bun implementation is in git history.
+- Config lives at `~/.ger/config.json` (with fallback to `GERRIT_HOST`, `GERRIT_USERNAME`, `GERRIT_PASSWORD`).
+- Output for `--json`, `--xml`, and human mode is a public contract. Change it deliberately and note changes in `CHANGELOG.md`.
+- Return `*apperr.Error` with the right `Kind`; only `cmd/ger/main.go` calls `os.Exit`.
+- Write to `Env.Stdout` and `Env.Stderr`, never directly to `os.Stdout` or `os.Stderr`.
+- Run `gofmt`, `go vet ./...`, and `go test -race ./...` before committing.
+- Tests and fixtures use synthetic data only.

@@ -1,3 +1,0 @@
-#!/usr/bin/env bun
-// Entry point for ger CLI
-import '../src/cli/index.ts'

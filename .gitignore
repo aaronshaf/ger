@@ -1,3 +1,7 @@
-node_modules
+# Binaries
+/ger
+/ger.exe
+dist/
+coverage.out
 coverage/
-bin/ger-binary
+*.test
