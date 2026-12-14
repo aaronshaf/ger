@@ -193,23 +193,8 @@ func CommitHasChangeID(ctx context.Context, dir, commit string) bool {
 }
 
 // HooksDir returns the path to the repository's hooks directory, honoring
-// git worktrees (common git dir) and core.hooksPath.
+// git worktrees (common git dir) and core.hooksPath (including tilde expansion).
 func HooksDir(ctx context.Context, dir string) (string, error) {
-	// Respect core.hooksPath if configured.
-	if hp, err := Run(ctx, dir, "config", "--get", "core.hooksPath"); err == nil && hp != "" {
-		if !filepath.IsAbs(hp) {
-			root, rerr := RepoRoot(ctx, dir)
-			if rerr == nil {
-				return filepath.Join(root, hp), nil
-			}
-			base := dir
-			if base == "" {
-				base, _ = os.Getwd()
-			}
-			return filepath.Join(base, hp), nil
-		}
-		return filepath.Clean(hp), nil
-	}
 	out, err := Run(ctx, dir, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return "", apperr.New(apperr.KindGit, "Not in a git repository")

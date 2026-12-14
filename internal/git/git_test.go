@@ -71,6 +71,11 @@ func TestHooksDirInWorktree(t *testing.T) {
 	if realMain != realWT {
 		t.Errorf("worktree HooksDir = %q, want common hooks dir %q", realWT, realMain)
 	}
+
+	// HooksDir must fail outside a git repository.
+	if _, err := HooksDir(ctx, t.TempDir()); err == nil {
+		t.Error("expected HooksDir outside git repo to fail")
+	}
 }
 
 func TestExtractRemoteHostname(t *testing.T) {

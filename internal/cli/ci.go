@@ -88,6 +88,9 @@ Exit codes:
 			}
 			changeID, err := env.resolveChangeID(cmd.Context(), arg)
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return err
+				}
 				env.warnf("Error: %s\n", err.Error())
 				return apperr.ExitWith(3, err.Error(), true)
 			}
