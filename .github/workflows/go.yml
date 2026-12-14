@@ -43,7 +43,7 @@ jobs:
       - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.15.0
+          version: latest
 
   test-macos:
     if: github.event_name == 'push'

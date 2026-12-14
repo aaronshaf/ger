@@ -78,15 +78,17 @@ func ParseChangeInput(input string) ParsedChangeInput {
 		}
 		return ParsedChangeInput{ChangeID: id}
 	}
-	// Support both 12345/3 and 12345:3
-	for _, sep := range []string{"/", ":"} {
-		if strings.Contains(trimmed, sep) {
-			parts := strings.Split(trimmed, sep)
-			if len(parts) == 2 {
-				if ps, err := strconv.Atoi(parts[1]); err == nil && ps > 0 {
-					return ParsedChangeInput{ChangeID: parts[0], PatchSet: ps}
+	// Support both 12345/3 and 12345:3, but never split Gerrit triplets (proj~branch~Change-Id)
+	// and never silently truncate non-numeric suffixes (e.g. 12345/abc).
+	if !strings.Contains(trimmed, "~") {
+		for _, sep := range []string{"/", ":"} {
+			if idx := strings.LastIndex(trimmed, sep); idx > 0 {
+				left, right := trimmed[:idx], trimmed[idx+1:]
+				if !strings.Contains(left, sep) {
+					if ps, err := strconv.Atoi(right); err == nil && ps > 0 {
+						return ParsedChangeInput{ChangeID: left, PatchSet: ps}
+					}
 				}
-				return ParsedChangeInput{ChangeID: parts[0]}
 			}
 		}
 	}

@@ -1,8 +1,9 @@
 # Changelog
 
-## 5.0.0
+## 1.0.0
 
 Full rewrite of `ger` in Go as a single static binary (`go install github.com/aaronshaf/ger/cmd/ger@latest`).
+The prior npm/Bun v4.x package is retired and remains in git history.
 Existing `~/.ger/config.json` configuration (including automatic migration of legacy nested configs and `GERRIT_HOST`/`GERRIT_USERNAME`/`GERRIT_PASSWORD` env vars), CLI commands, flags, Change-Id auto-detection from `HEAD`, and pretty / `--json` / `--xml` output modes are preserved.
 
 ### Comment resolution improvements

@@ -1,6 +1,10 @@
 package git
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,15 +22,54 @@ func TestExtractChangeIDFromMessage(t *testing.T) {
 
 func TestBuildPushRefspec(t *testing.T) {
 	got := BuildPushRefspec("main", PushSpecOptions{
-		Topic:     "my-topic",
+		Topic:     "my,topic",
 		WIP:       true,
 		Reviewers: []string{"alice@example.com"},
 		CCs:       []string{"bob@example.com"},
-		Hashtags:  []string{"bugfix"},
+		Hashtags:  []string{"bug,fix"},
 	})
-	want := "refs/for/main%topic=my-topic,wip,r=alice@example.com,cc=bob@example.com,hashtag=bugfix"
+	want := "refs/for/main%topic=my%2Ctopic,wip,r=alice@example.com,cc=bob@example.com,hashtag=bug%2Cfix"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestHooksDirInWorktree(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	run := func(dir string, args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Alice", "GIT_AUTHOR_EMAIL=alice@example.com",
+			"GIT_COMMITTER_NAME=Alice", "GIT_COMMITTER_EMAIL=alice@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	run(repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "a.txt")
+	run(repo, "commit", "-m", "init")
+
+	wt := filepath.Join(repo, ".ger", "12345")
+	run(repo, "worktree", "add", "--detach", wt, "HEAD")
+
+	mainHooks, err := HooksDir(ctx, repo)
+	if err != nil {
+		t.Fatalf("HooksDir main: %v", err)
+	}
+	wtHooks, err := HooksDir(ctx, wt)
+	if err != nil {
+		t.Fatalf("HooksDir worktree: %v", err)
+	}
+	realMain, _ := filepath.EvalSymlinks(mainHooks)
+	realWT, _ := filepath.EvalSymlinks(wtHooks)
+	if realMain != realWT {
+		t.Errorf("worktree HooksDir = %q, want common hooks dir %q", realWT, realMain)
 	}
 }
 
@@ -90,6 +133,9 @@ func TestValidateEmails(t *testing.T) {
 	}
 	if err := ValidateEmails([]string{"not-an-email"}, "reviewer"); err == nil {
 		t.Error("invalid email accepted")
+	}
+	if err := ValidateEmails([]string{"a@b.com,ready"}, "reviewer"); err == nil {
+		t.Error("comma-injected email accepted")
 	}
 }
 

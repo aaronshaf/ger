@@ -28,7 +28,7 @@ golangci-lint run
 Build with explicit version:
 
 ```bash
-go build -ldflags "-X github.com/aaronshaf/ger/internal/cli.Version=v5.0.0" -o ger ./cmd/ger
+go build -ldflags "-X github.com/aaronshaf/ger/internal/cli.Version=v1.0.0" -o ger ./cmd/ger
 ```
 
 ## Rules of thumb
@@ -40,4 +40,4 @@ go build -ldflags "-X github.com/aaronshaf/ger/internal/cli.Version=v5.0.0" -o g
 
 ## Releasing
 
-Push a tag like `v5.0.0` on `main`. `.github/workflows/release.yml` runs tests and GoReleaser builds static `CGO_ENABLED=0` archives for darwin, linux, and windows (`amd64` and `arm64`) with `checksums.txt`.
+Push a tag like `v1.0.0` on `main`. `.github/workflows/release.yml` runs tests and GoReleaser builds static `CGO_ENABLED=0` archives for darwin, linux, and windows (`amd64` and `arm64`) with `checksums.txt`.

@@ -192,13 +192,36 @@ func CommitHasChangeID(ctx context.Context, dir, commit string) bool {
 	return ExtractChangeIDFromMessage(msg) != ""
 }
 
-// HooksDir returns the path to the repository's hooks directory.
+// HooksDir returns the path to the repository's hooks directory, honoring
+// git worktrees (common git dir) and core.hooksPath.
 func HooksDir(ctx context.Context, dir string) (string, error) {
-	gitDir, err := GitDir(ctx, dir)
-	if err != nil {
-		return "", err
+	// Respect core.hooksPath if configured.
+	if hp, err := Run(ctx, dir, "config", "--get", "core.hooksPath"); err == nil && hp != "" {
+		if !filepath.IsAbs(hp) {
+			root, rerr := RepoRoot(ctx, dir)
+			if rerr == nil {
+				return filepath.Join(root, hp), nil
+			}
+			base := dir
+			if base == "" {
+				base, _ = os.Getwd()
+			}
+			return filepath.Join(base, hp), nil
+		}
+		return filepath.Clean(hp), nil
 	}
-	return filepath.Join(gitDir, "hooks"), nil
+	out, err := Run(ctx, dir, "rev-parse", "--git-path", "hooks")
+	if err != nil {
+		return "", apperr.New(apperr.KindGit, "Not in a git repository")
+	}
+	if !filepath.IsAbs(out) {
+		base := dir
+		if base == "" {
+			base, _ = os.Getwd()
+		}
+		out = filepath.Join(base, out)
+	}
+	return filepath.Clean(out), nil
 }
 
 // HasCommitMsgHook reports whether an executable commit-msg hook exists.
@@ -230,11 +253,11 @@ func WriteCommitMsgHook(ctx context.Context, dir, content string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+	if err := os.MkdirAll(hooksDir, 0o750); err != nil {
 		return "", apperr.Wrap(apperr.KindGit, err, "Failed to create hooks directory: %v", err)
 	}
 	hookPath := filepath.Join(hooksDir, "commit-msg")
-	if err := os.WriteFile(hookPath, []byte(content), 0o755); err != nil {
+	if err := os.WriteFile(hookPath, []byte(content), 0o755); err != nil { //nolint:gosec // git hooks must be executable
 		return "", apperr.Wrap(apperr.KindGit, err, "Failed to write commit-msg hook: %v", err)
 	}
 	return hookPath, nil
@@ -407,12 +430,17 @@ func ParseWorktreeList(out string) []WorktreeEntry {
 	return entries
 }
 
+func escapePushOption(v string) string {
+	// url.PathEscape leaves commas unescaped, which delimit Gerrit push options.
+	return strings.ReplaceAll(url.PathEscape(v), ",", "%2C")
+}
+
 // BuildPushRefspec constructs the Gerrit push refspec refs/for/<branch>[%opts].
 func BuildPushRefspec(branch string, opts PushSpecOptions) string {
 	refspec := "refs/for/" + branch
 	var params []string
 	if opts.Topic != "" {
-		params = append(params, "topic="+url.PathEscape(opts.Topic))
+		params = append(params, "topic="+escapePushOption(opts.Topic))
 	}
 	if opts.WIP || opts.Draft {
 		params = append(params, "wip")
@@ -430,7 +458,7 @@ func BuildPushRefspec(branch string, opts PushSpecOptions) string {
 		params = append(params, "cc="+c)
 	}
 	for _, tag := range opts.Hashtags {
-		params = append(params, "hashtag="+url.PathEscape(tag))
+		params = append(params, "hashtag="+escapePushOption(tag))
 	}
 	if len(params) > 0 {
 		refspec += "%" + strings.Join(params, ",")
@@ -465,7 +493,7 @@ func ExtractPushChangeURL(output string) string {
 func ValidateEmails(emails []string, field string) error {
 	for _, e := range emails {
 		at := strings.Index(e, "@")
-		if at <= 0 || strings.ContainsAny(e, " \t\r\n") {
+		if at <= 0 || strings.ContainsAny(e, " \t\r\n,%") {
 			return apperr.New(apperr.KindValidation, "Invalid email address for %s: %q\nExpected format: user@domain.com", field, e)
 		}
 		domain := e[at+1:]
@@ -493,11 +521,6 @@ func OpenURLCommand(rawURL string) (string, []string, error) {
 	default:
 		return "xdg-open", []string{u.String()}, nil
 	}
-}
-
-// ErrMissingChangeIDFormat is a helper formatting error for missing arguments.
-func ErrMissingChangeIDFormat(cmd string) error {
-	return apperr.New(apperr.KindUsage, "Change ID is required. Usage: ger %s <change-id>", cmd)
 }
 
 // FormatCommand is a helper for displaying git commands in diagnostics.

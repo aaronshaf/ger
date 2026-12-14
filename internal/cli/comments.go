@@ -66,7 +66,7 @@ func fetchCommentsWithContext(ctx context.Context, client *gerrit.Client, change
 				rev = strconv.Itoa(c.PatchSet)
 			}
 			if d, ok := diffs[diffKey{rev: rev, path: c.Path}]; ok {
-				diffCtx = gerrit.ExtractDiffContext(d, c.Line, 2)
+				diffCtx = gerrit.ExtractDiffContext(d, c.Line, c.Side, 2)
 			}
 		}
 		res[i] = output.CommentWithContext{Comment: c, Context: diffCtx}
@@ -131,14 +131,15 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 
 			// Optional patchset filtering.
 			if current {
-				currentPS := 0
-				if ch, chErr := client.GetChange(cmd.Context(), changeID); chErr == nil {
-					currentPS = ch.CurrentPatchSetNumber()
+				ch, chErr := client.GetChange(cmd.Context(), changeID)
+				if chErr != nil {
+					return chErr
 				}
+				currentPS := ch.CurrentPatchSetNumber()
 				if currentPS > 0 {
 					comments = gerrit.FilterCommentsByPatchSet(comments, currentPS)
 				} else {
-					// Fallback: if current revision number wasn't returned, use max patch_set.
+					// Fallback only when server response did not include current revision number.
 					maxPS := 0
 					for _, c := range comments {
 						if c.PatchSet > maxPS {

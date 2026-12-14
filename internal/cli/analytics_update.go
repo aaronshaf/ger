@@ -111,7 +111,7 @@ func newAnalyzeCmd(env *Env) *cobra.Command {
 			}
 
 			if outFile != "" {
-				if err := os.WriteFile(outFile, []byte(rendered+"\n"), 0o644); err != nil {
+				if err := os.WriteFile(outFile, []byte(rendered+"\n"), 0o644); err != nil { //nolint:gosec // user-requested report output file
 					return apperr.Wrap(apperr.KindInternal, err, "Failed to write output file: %v", err)
 				}
 				env.println(env.outStyle().Green("✓ Output written to " + outFile))

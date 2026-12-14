@@ -278,6 +278,9 @@ func renderShowJSON(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acc
 		if c.PatchSet > 0 {
 			cm["patch_set"] = c.PatchSet
 		}
+		if c.Side != "" {
+			cm["side"] = c.Side
+		}
 		if c.Line > 0 {
 			cm["line"] = c.Line
 		}
@@ -414,8 +417,23 @@ func renderShowXML(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acco
 		if c.PatchSet > 0 {
 			fmt.Fprintf(&b, "      <patch_set>%d</patch_set>\n", c.PatchSet)
 		}
+		if c.Side != "" {
+			fmt.Fprintf(&b, "      <side>%s</side>\n", output.EscapeXML(c.Side))
+		}
 		if c.Line > 0 {
 			fmt.Fprintf(&b, "      <line>%d</line>\n", c.Line)
+		}
+		if c.Range != nil {
+			b.WriteString("      <range>\n")
+			fmt.Fprintf(&b, "        <start_line>%d</start_line>\n", c.Range.StartLine)
+			fmt.Fprintf(&b, "        <end_line>%d</end_line>\n", c.Range.EndLine)
+			if c.Range.StartCharacter != nil {
+				fmt.Fprintf(&b, "        <start_character>%d</start_character>\n", *c.Range.StartCharacter)
+			}
+			if c.Range.EndCharacter != nil {
+				fmt.Fprintf(&b, "        <end_character>%d</end_character>\n", *c.Range.EndCharacter)
+			}
+			b.WriteString("      </range>\n")
 		}
 		if c.Author != nil && c.Author.Name != "" {
 			fmt.Fprintf(&b, "      <author>%s</author>\n", output.CDATA(c.Author.Name))

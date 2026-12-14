@@ -78,6 +78,9 @@ Examples:
 					return apperr.New(apperr.KindValidation, "--reply-to comment ID cannot be empty")
 				}
 			}
+			if cmd.Flags().Changed("line") && line <= 0 {
+				return apperr.New(apperr.KindValidation, "--line must be a positive integer")
+			}
 			if side != "" && side != "PARENT" && side != "REVISION" {
 				return apperr.New(apperr.KindValidation, "invalid --side %q (must be PARENT or REVISION)", side)
 			}
@@ -89,7 +92,7 @@ Examples:
 
 			// Mode 1: Batch mode
 			if batch {
-				return runBatchComment(cmd, env, client, changeID, jsonOut, xmlOut)
+				return runBatchComment(cmd, env, client, changeID, message, jsonOut, xmlOut)
 			}
 
 			// Resolve message (flag or piped stdin)
@@ -117,7 +120,7 @@ Examples:
 			if replyChanged {
 				allComments, err := client.GetAllComments(cmd.Context(), changeID)
 				if err != nil {
-					return apperr.Wrap(apperr.KindNetwork, err, "Failed to fetch comments for reply lookup: %v", err)
+					return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to fetch comments for reply lookup: %v", err)
 				}
 				idx := gerrit.IndexCommentsByID(allComments)
 				var unresolvedOverride *bool
@@ -131,7 +134,7 @@ Examples:
 
 				change, err := client.GetChange(cmd.Context(), changeID)
 				if err != nil {
-					return apperr.Wrap(apperr.KindNetwork, err, "Failed to get change: %v", err)
+					return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to get change: %v", err)
 				}
 
 				review := gerrit.ReviewInput{
@@ -140,7 +143,7 @@ Examples:
 					},
 				}
 				if err := client.PostReviewToRevision(cmd.Context(), changeID, resolved.Revision, review); err != nil {
-					return apperr.Wrap(
+					return apperr.WrapPreserve(
 						apperr.KindNetwork,
 						err,
 						"Failed to post reply to %s (patchset %s): %v",
@@ -170,7 +173,7 @@ Examples:
 
 				change, err := client.GetChange(cmd.Context(), changeID)
 				if err != nil {
-					return apperr.Wrap(apperr.KindNetwork, err, "Failed to get change: %v", err)
+					return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to get change: %v", err)
 				}
 				review := gerrit.ReviewInput{
 					Comments: map[string][]gerrit.CommentInput{
@@ -178,7 +181,7 @@ Examples:
 					},
 				}
 				if err := client.PostReview(cmd.Context(), changeID, review); err != nil {
-					return apperr.Wrap(
+					return apperr.WrapPreserve(
 						apperr.KindNetwork,
 						err,
 						"Failed to post comment: %v\nTried to post to %s:%d: %q",
@@ -196,7 +199,7 @@ Examples:
 			// Mode 4: Overall change comment
 			change, err := client.GetChange(cmd.Context(), changeID)
 			if err != nil {
-				return apperr.Wrap(apperr.KindNetwork, err, "Failed to get change: %v", err)
+				return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to get change: %v", err)
 			}
 			review := gerrit.ReviewInput{Message: msg}
 			if err := client.PostReview(cmd.Context(), changeID, review); err != nil {
@@ -204,7 +207,7 @@ Examples:
 				if len(preview) > 50 {
 					preview = preview[:50] + "..."
 				}
-				return apperr.Wrap(
+				return apperr.WrapPreserve(
 					apperr.KindNetwork,
 					err,
 					"Failed to post comment: %v\nTried to post overall comment: %q",
@@ -280,7 +283,7 @@ func formatBatchJSONError(raw string, err error) error {
 	)
 }
 
-func runBatchComment(cmd *cobra.Command, env *Env, client *gerrit.Client, changeID string, jsonOut, xmlOut bool) error {
+func runBatchComment(cmd *cobra.Command, env *Env, client *gerrit.Client, changeID, cliMessage string, jsonOut, xmlOut bool) error {
 	raw, _, err := env.readPipedStdin(cmd.Context())
 	if err != nil {
 		return err
@@ -288,6 +291,9 @@ func runBatchComment(cmd *cobra.Command, env *Env, client *gerrit.Client, change
 	entries, topMsg, err := parseBatchPayload(raw)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(topMsg) == "" {
+		topMsg = cliMessage
 	}
 
 	// Only fetch all comments if any entry uses in_reply_to.
@@ -303,25 +309,27 @@ func runBatchComment(cmd *cobra.Command, env *Env, client *gerrit.Client, change
 	if needsLookup {
 		allComments, err := client.GetAllComments(cmd.Context(), changeID)
 		if err != nil {
-			return apperr.Wrap(apperr.KindNetwork, err, "Failed to fetch comments for batch reply resolution: %v", err)
+			return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to fetch comments for batch reply resolution: %v", err)
 		}
 		parentIndex = gerrit.IndexCommentsByID(allComments)
 	}
 
+	// Fetch change metadata first so current patchset replies coalesce with fresh
+	// current-patchset comments into a single review POST.
+	change, err := client.GetChange(cmd.Context(), changeID)
+	if err != nil {
+		return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to get change: %v", err)
+	}
+
 	// Pre-flight validate ALL entries & group by target patch_set BEFORE posting anything.
-	batches, err := gerrit.ResolveBatchEntries(entries, parentIndex, topMsg)
+	batches, err := gerrit.ResolveBatchEntries(entries, parentIndex, topMsg, change.CurrentPatchSetNumber())
 	if err != nil {
 		return err
 	}
 
-	change, err := client.GetChange(cmd.Context(), changeID)
-	if err != nil {
-		return apperr.Wrap(apperr.KindNetwork, err, "Failed to get change: %v", err)
-	}
-
 	for _, b := range batches {
 		if err := client.PostReviewToRevision(cmd.Context(), changeID, b.Revision, b.Review); err != nil {
-			return apperr.Wrap(
+			return apperr.WrapPreserve(
 				apperr.KindNetwork,
 				err,
 				"Failed to post comment (revision %s): %v\nTried to post: %s",
@@ -334,6 +342,22 @@ func runBatchComment(cmd *cobra.Command, env *Env, client *gerrit.Client, change
 
 	renderBatchOutput(env, change, changeID, batches, jsonOut, xmlOut)
 	return nil
+}
+
+func writeXMLRange(env *Env, indent string, r *gerrit.CommentRange) {
+	if r == nil {
+		return
+	}
+	env.printf("%s<range>\n", indent)
+	env.printf("%s  <start_line>%d</start_line>\n", indent, r.StartLine)
+	env.printf("%s  <end_line>%d</end_line>\n", indent, r.EndLine)
+	if r.StartCharacter != nil {
+		env.printf("%s  <start_character>%d</start_character>\n", indent, *r.StartCharacter)
+	}
+	if r.EndCharacter != nil {
+		env.printf("%s  <end_character>%d</end_character>\n", indent, *r.EndCharacter)
+	}
+	env.printf("%s</range>\n", indent)
 }
 
 func renderOverallCommentOutput(env *Env, ch *gerrit.ChangeInfo, changeID, msg string, jsonOut, xmlOut bool) {
@@ -470,6 +494,7 @@ func renderReplyOutput(env *Env, ch *gerrit.ChangeInfo, changeID string, r *gerr
 		if r.Input.Line > 0 {
 			env.printf("    <line>%d</line>\n", r.Input.Line)
 		}
+		writeXMLRange(env, "    ", r.Input.Range)
 		if r.Input.Side != "" {
 			env.printf("    <side>%s</side>\n", output.EscapeXML(r.Input.Side))
 		}
@@ -561,6 +586,7 @@ func renderBatchOutput(env *Env, ch *gerrit.ChangeInfo, changeID string, batches
 			if rc.Input.Line > 0 {
 				env.printf("      <line>%d</line>\n", rc.Input.Line)
 			}
+			writeXMLRange(env, "      ", rc.Input.Range)
 			if rc.Input.Side != "" {
 				env.printf("      <side>%s</side>\n", output.EscapeXML(rc.Input.Side))
 			}

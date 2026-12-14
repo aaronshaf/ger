@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"math"
 	"os"
 	"strings"
 
@@ -77,17 +78,19 @@ func runSetup(ctx context.Context, env *Env) error {
 		} else {
 			env.printf("%s: ", label)
 		}
-		if f, ok := env.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-			raw, err := term.ReadPassword(int(f.Fd()))
-			env.println("")
-			if err != nil {
-				return "", apperr.Wrap(apperr.KindConfig, err, "Setup cancelled")
+		if f, ok := env.Stdin.(*os.File); ok {
+			if fd := f.Fd(); fd <= math.MaxInt && term.IsTerminal(int(fd)) {
+				raw, err := term.ReadPassword(int(fd))
+				env.println("")
+				if err != nil {
+					return "", apperr.Wrap(apperr.KindConfig, err, "Setup cancelled")
+				}
+				val := strings.TrimSpace(string(raw))
+				if val == "" {
+					return existingVal, nil
+				}
+				return val, nil
 			}
-			val := strings.TrimSpace(string(raw))
-			if val == "" {
-				return existingVal, nil
-			}
-			return val, nil
 		}
 		line, err := reader.ReadString('\n')
 		if err != nil && len(line) == 0 {

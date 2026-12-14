@@ -43,6 +43,7 @@ func TestChangeIdentifierParsing(t *testing.T) {
 }
 
 func TestParseChangeInput(t *testing.T) {
+	validID := "I0123456789abcdef0123456789abcdef01234567"
 	cases := []struct {
 		in     string
 		wantID string
@@ -53,6 +54,10 @@ func TestParseChangeInput(t *testing.T) {
 		{"12345:4", "12345", 4},
 		{"https://gerrit.example.com/c/proj/+/12345/2", "12345", 2},
 		{"https://gerrit.example.com/c/proj/+/12345", "12345", 0},
+		// Triplet containing slash in project must NOT be split.
+		{"org/repo~main~" + validID, "org/repo~main~" + validID, 0},
+		// Invalid non-numeric patchset suffix must NOT be silently truncated.
+		{"12345/abc", "12345/abc", 0},
 	}
 	for _, tc := range cases {
 		p := ParseChangeInput(tc.in)
@@ -173,32 +178,43 @@ func TestResolveBatchEntriesPreflightAndGrouping(t *testing.T) {
 		{InReplyTo: "id_ps1", Message: "ok"},
 		{InReplyTo: "bad_id_1", Message: "nope"},
 		{InReplyTo: "bad_id_2", Message: "nope2"},
-	}, idx, "")
+	}, idx, "", 0)
 	if err == nil || !strings.Contains(err.Error(), "bad_id_1") || !strings.Contains(err.Error(), "bad_id_2") {
 		t.Fatalf("expected preflight error listing both bad IDs, got: %v", err)
 	}
 
-	// Grouping by target patch_set: PS1, PS2, and "current".
+	// Negative line or patch_set rejected pre-flight.
+	if _, err := ResolveBatchEntries([]BatchEntry{{File: "a.go", Line: -3, Message: "bad"}}, idx, "", 0); err == nil {
+		t.Error("expected negative line error")
+	}
+	if _, err := ResolveBatchEntries([]BatchEntry{{File: "a.go", Line: 1, PatchSet: -1, Message: "bad"}}, idx, "", 0); err == nil {
+		t.Error("expected negative patch_set error")
+	}
+
+	// Grouping by target patch_set: when currentPatchSet=2, fresh comment coalesces with PS2 reply!
 	tr := true
 	batches, err := ResolveBatchEntries([]BatchEntry{
 		{File: "new.go", Line: 5, Message: "fresh comment", Unresolved: &tr},
 		{InReplyTo: "id_ps2", Message: "done on ps2"},
 		{InReplyTo: "id_ps1", Message: "done on ps1"},
-	}, idx, "Summary")
+	}, idx, "Summary", 2)
 	if err != nil {
 		t.Fatalf("ResolveBatchEntries failed: %v", err)
 	}
-	if len(batches) != 3 {
-		t.Fatalf("expected 3 revision batches (1, 2, current), got %d", len(batches))
+	if len(batches) != 2 {
+		t.Fatalf("expected 2 revision batches (1 and coalesced 2), got %d", len(batches))
 	}
-	if batches[0].Revision != "1" || batches[1].Revision != "2" || batches[2].Revision != "current" {
-		t.Errorf("unexpected revision order: %s, %s, %s", batches[0].Revision, batches[1].Revision, batches[2].Revision)
+	if batches[0].Revision != "1" || batches[1].Revision != "2" {
+		t.Errorf("unexpected revision order: %s, %s", batches[0].Revision, batches[1].Revision)
 	}
 	if batches[0].Review.Comments["/COMMIT_MSG"][0].Unresolved == nil || *batches[0].Review.Comments["/COMMIT_MSG"][0].Unresolved != false {
 		t.Errorf("expected reply default unresolved=false")
 	}
-	if batches[2].Review.Message != "Summary" {
-		t.Errorf("expected top-level message attached to current batch, got %q", batches[2].Review.Message)
+	if len(batches[1].Review.Comments["a.go"]) != 1 || len(batches[1].Review.Comments["new.go"]) != 1 {
+		t.Errorf("expected PS2 batch to coalesce reply and fresh comment: %+v", batches[1].Review.Comments)
+	}
+	if batches[1].Review.Message != "Summary" {
+		t.Errorf("expected top-level message attached to current batch, got %q", batches[1].Review.Message)
 	}
 }
 
@@ -210,13 +226,60 @@ func TestExtractDiffContextAndConvertUnified(t *testing.T) {
 			{AB: []string{"line5", "line6"}},
 		},
 	}
-	ctx := ExtractDiffContext(diff, 4, 1)
+	ctx := ExtractDiffContext(diff, 4, "REVISION", 1)
 	if ctx == nil || ctx.Line != "new4" || len(ctx.Before) != 1 || ctx.Before[0] != "new3" || len(ctx.After) != 1 || ctx.After[0] != "line5" {
-		t.Fatalf("unexpected diff context: %+v", ctx)
+		t.Fatalf("unexpected REVISION diff context: %+v", ctx)
+	}
+	parentCtx := ExtractDiffContext(diff, 3, "PARENT", 1)
+	if parentCtx == nil || parentCtx.Line != "old3" || len(parentCtx.Before) != 1 || parentCtx.Before[0] != "line2" || len(parentCtx.After) != 1 || parentCtx.After[0] != "line5" {
+		t.Fatalf("unexpected PARENT diff context: %+v", parentCtx)
 	}
 	unified := ConvertToUnifiedDiff(diff, "foo.go")
 	if !strings.Contains(unified, "-old3") || !strings.Contains(unified, "+new4") {
 		t.Errorf("unexpected unified diff:\n%s", unified)
+	}
+}
+
+func TestGuardRedirectSecurity(t *testing.T) {
+	mkReq := func(raw string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Basic secret")
+		return r
+	}
+
+	// HTTPS -> HTTP downgrade refused.
+	if err := guardRedirect(mkReq("http://gerrit.example.com/a"), []*http.Request{mkReq("https://gerrit.example.com/a")}); err == nil {
+		t.Error("expected https->http downgrade to be refused")
+	}
+
+	// Subdomain redirect strips Authorization.
+	subReq := mkReq("https://sub.gerrit.example.com/a")
+	if err := guardRedirect(subReq, []*http.Request{mkReq("https://gerrit.example.com/a")}); err != nil {
+		t.Fatalf("subdomain redirect err: %v", err)
+	}
+	if subReq.Header.Get("Authorization") != "" {
+		t.Error("expected Authorization stripped on subdomain redirect")
+	}
+
+	// Different port strips Authorization.
+	portReq := mkReq("https://gerrit.example.com:8443/a")
+	if err := guardRedirect(portReq, []*http.Request{mkReq("https://gerrit.example.com/a")}); err != nil {
+		t.Fatalf("port redirect err: %v", err)
+	}
+	if portReq.Header.Get("Authorization") != "" {
+		t.Error("expected Authorization stripped on port change")
+	}
+
+	// Equivalent default port (443 vs implicit) keeps Authorization.
+	sameReq := mkReq("https://GERRIT.EXAMPLE.COM:443/b")
+	if err := guardRedirect(sameReq, []*http.Request{mkReq("https://gerrit.example.com/a")}); err != nil {
+		t.Fatalf("same origin err: %v", err)
+	}
+	if sameReq.Header.Get("Authorization") == "" {
+		t.Error("expected Authorization preserved for same host and effective port 443")
 	}
 }
 

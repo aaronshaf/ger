@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -124,6 +126,9 @@ Exit codes:
 			if !watch {
 				state, err := fetchState()
 				if err != nil {
+					if errors.Is(err, context.Canceled) {
+						return err
+					}
 					env.warnf("Error: %s\n", err.Error())
 					return apperr.ExitWith(3, err.Error(), true)
 				}
@@ -141,6 +146,9 @@ Exit codes:
 					}
 					state, err := fetchState()
 					if err != nil {
+						if errors.Is(err, context.Canceled) {
+							return err
+						}
 						env.warnf("Error: %s\n", err.Error())
 						return apperr.ExitWith(3, err.Error(), true)
 					}

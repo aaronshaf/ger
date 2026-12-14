@@ -100,18 +100,34 @@ func NewClientWith(baseURL, authHeader string, transport http.RoundTripper) *Cli
 // BaseURL returns the configured Gerrit base URL without trailing slash.
 func (c *Client) BaseURL() string { return c.baseURL }
 
-// guardRedirect prevents leaking credentials to another host/port or
-// downgrading HTTPS to HTTP.
+func effectivePort(u *neturl.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+// guardRedirect prevents leaking credentials to another host, subdomain, or
+// port, and refuses HTTPS-to-HTTP downgrades.
 func guardRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
 	first := via[0].URL
-	if first.Scheme == "https" && req.URL.Scheme == "http" {
+	if strings.EqualFold(first.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
 		return fmt.Errorf("refusing to follow a redirect from https to http (%s)", req.URL.Redacted())
 	}
-	upgrade := first.Scheme == "http" && req.URL.Scheme == "https"
-	if !upgrade && first.Hostname() == req.URL.Hostname() && first.Port() != req.URL.Port() {
+	upgrade := strings.EqualFold(first.Scheme, "http") && strings.EqualFold(req.URL.Scheme, "https")
+	sameHost := strings.EqualFold(first.Hostname(), req.URL.Hostname())
+	samePort := effectivePort(first) == effectivePort(req.URL)
+	if !sameHost || (!upgrade && !samePort) {
 		req.Header.Del("Authorization")
 	}
 	return nil
@@ -259,6 +275,9 @@ func (c *Client) doRaw(ctx context.Context, method, path string, bodyBytes []byt
 		if err == nil {
 			resp.Body = newIdleBody(resp.Body, c.idle, cancel)
 		} else {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 			cancel()
 		}
 
@@ -864,10 +883,15 @@ func (c *Client) FetchMergedChanges(ctx context.Context, opts MergedChangesOptio
 	if limit <= 0 {
 		limit = 500
 	}
-	pageSize := min(limit, 500)
 	var all []ChangeInfo
 	start := 0
+	capped := false
 	for {
+		remaining := limit - len(all)
+		if remaining <= 0 {
+			break
+		}
+		pageSize := min(remaining, 500)
 		q := "status:merged after:" + opts.After
 		if opts.Before != "" {
 			q += " before:" + opts.Before
@@ -881,13 +905,19 @@ func (c *Client) FetchMergedChanges(ctx context.Context, opts MergedChangesOptio
 			return nil, false, err
 		}
 		all = append(all, page...)
-		remaining := limit - len(all)
-		if len(page) < pageSize || remaining <= 0 {
+		hasMore := len(page) > 0 && page[len(page)-1].MoreChanges
+		if len(all) >= limit {
+			capped = hasMore
 			break
 		}
-		start += pageSize
+		if !hasMore && len(page) < pageSize {
+			break
+		}
+		if len(page) == 0 {
+			break
+		}
+		start += len(page)
 	}
-	capped := len(all) >= limit
 	if len(all) > limit {
 		all = all[:limit]
 	}

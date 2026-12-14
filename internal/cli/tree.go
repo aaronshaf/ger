@@ -105,7 +105,7 @@ func runWorktreeSetup(cmd *cobra.Command, env *Env, changeSpec, xmlTag string, j
 		return nil
 	}
 
-	if err := os.MkdirAll(filepath.Join(repoRoot, ".ger"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".ger"), 0o750); err != nil {
 		return apperr.Wrap(apperr.KindGit, err, "Failed to create .ger directory: %v", err)
 	}
 
@@ -343,11 +343,22 @@ func newTreeRebaseCmd(env *Env) *cobra.Command {
 			if cwd == "" {
 				cwd, _ = os.Getwd()
 			}
-			gerPrefix := filepath.Join(repoRoot, ".ger") + string(filepath.Separator)
-			if !strings.HasPrefix(cwd, gerPrefix) {
+			canonPath := func(p string) string {
+				if abs, err := filepath.Abs(p); err == nil {
+					p = abs
+				}
+				if resolved, err := filepath.EvalSymlinks(p); err == nil {
+					p = resolved
+				}
+				return filepath.Clean(p)
+			}
+			canonCwd := canonPath(cwd)
+			canonRoot := canonPath(repoRoot)
+			gerPrefix := filepath.Join(canonRoot, ".ger") + string(filepath.Separator)
+			if !strings.HasPrefix(canonCwd, gerPrefix) {
 				return apperr.New(apperr.KindGit, "Not inside a ger-managed worktree.\nRun \"ger tree setup <change-id>\" first, then cd into the worktree.")
 			}
-			rel := strings.TrimPrefix(cwd, gerPrefix)
+			rel := strings.TrimPrefix(canonCwd, gerPrefix)
 			seg := strings.Split(rel, string(filepath.Separator))[0]
 			if !digitsOnlyRe.MatchString(seg) {
 				return apperr.New(apperr.KindGit, "Current directory does not look like a ger worktree: %s", cwd)
@@ -360,6 +371,9 @@ func newTreeRebaseCmd(env *Env) *cobra.Command {
 			baseBranch := onto
 			if baseBranch == "" {
 				baseBranch = git.DetectRebaseBase(cmd.Context(), cwd, remote)
+			}
+			if err := git.ValidateGitSafe(baseBranch, "base branch"); err != nil {
+				return err
 			}
 
 			s := env.outStyle()

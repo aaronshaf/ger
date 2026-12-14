@@ -15,8 +15,9 @@ func (d *DiffContext) HasContent() bool {
 }
 
 // ExtractDiffContext extracts contextLines before and after targetLine from a
-// Gerrit FileDiffContent response (tracking new-file line numbers).
-func ExtractDiffContext(diff *FileDiffContent, targetLine, contextLines int) *DiffContext {
+// Gerrit FileDiffContent response. When side == "PARENT", it tracks old-file
+// line numbers (AB + A); otherwise it tracks new-file line numbers (AB + B).
+func ExtractDiffContext(diff *FileDiffContent, targetLine int, side string, contextLines int) *DiffContext {
 	if diff == nil || targetLine <= 0 {
 		return nil
 	}
@@ -29,22 +30,30 @@ func ExtractDiffContext(diff *FileDiffContent, targetLine, contextLines int) *Di
 		num  int
 	}
 	var collected []numberedLine
-	currentNewLine := 1
+	currentLine := 1
+	isParent := side == "PARENT"
 
 	for _, section := range diff.Content {
 		for _, l := range section.AB {
-			collected = append(collected, numberedLine{line: l, num: currentNewLine})
-			currentNewLine++
+			collected = append(collected, numberedLine{line: l, num: currentLine})
+			currentLine++
 		}
-		for _, l := range section.B {
-			collected = append(collected, numberedLine{line: l, num: currentNewLine})
-			currentNewLine++
+		if isParent {
+			for _, l := range section.A {
+				collected = append(collected, numberedLine{line: l, num: currentLine})
+				currentLine++
+			}
+		} else {
+			for _, l := range section.B {
+				collected = append(collected, numberedLine{line: l, num: currentLine})
+				currentLine++
+			}
 		}
 		if section.Skip > 0 {
-			if currentNewLine <= targetLine && targetLine < currentNewLine+section.Skip {
+			if currentLine <= targetLine && targetLine < currentLine+section.Skip {
 				return nil
 			}
-			currentNewLine += section.Skip
+			currentLine += section.Skip
 		}
 	}
 

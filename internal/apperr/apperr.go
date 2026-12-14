@@ -3,6 +3,7 @@
 package apperr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -54,9 +55,25 @@ func New(kind Kind, format string, args ...any) *Error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...)}
 }
 
-// Wrap builds an Error wrapping cause.
+// Wrap builds an Error wrapping cause with the given Kind.
 func Wrap(kind Kind, cause error, format string, args ...any) *Error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...), Err: cause}
+}
+
+// WrapPreserve wraps cause while preserving its Kind, StatusCode, and URL if
+// cause is already an *Error; otherwise it uses defaultKind.
+func WrapPreserve(defaultKind Kind, cause error, format string, args ...any) *Error {
+	e := &Error{
+		Kind:    defaultKind,
+		Message: fmt.Sprintf(format, args...),
+		Err:     cause,
+	}
+	if ae, ok := As(cause); ok {
+		e.Kind = ae.Kind
+		e.StatusCode = ae.StatusCode
+		e.URL = ae.URL
+	}
+	return e
 }
 
 // ExitWith returns an Error that exits with a specific exit code.
@@ -83,7 +100,7 @@ func ExitCode(err error) int {
 	if err == nil {
 		return ExitOK
 	}
-	if errors.Is(err, contextCanceledErr) {
+	if errors.Is(err, context.Canceled) {
 		return ExitInterrupted
 	}
 	e, ok := As(err)
@@ -110,6 +127,3 @@ func ExitCode(err error) int {
 		return ExitInternal
 	}
 }
-
-// contextCanceledErr is set via SetCanceledCheck or checked directly in cli.
-var contextCanceledErr = errors.New("canceled")

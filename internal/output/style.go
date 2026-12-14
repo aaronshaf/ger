@@ -3,6 +3,7 @@ package output
 
 import (
 	"io"
+	"math"
 	"os"
 	"regexp"
 
@@ -29,8 +30,21 @@ func NewStyler(w io.Writer) Styler {
 
 // IsTerminal reports whether w wraps an interactive terminal.
 func IsTerminal(w io.Writer) bool {
-	f, ok := w.(interface{ Fd() uintptr })
-	return ok && term.IsTerminal(int(f.Fd()))
+	for w != nil {
+		if f, ok := w.(interface{ Fd() uintptr }); ok {
+			fd := f.Fd()
+			if fd > math.MaxInt {
+				return false
+			}
+			return term.IsTerminal(int(fd))
+		}
+		u, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			return false
+		}
+		w = u.Unwrap()
+	}
+	return false
 }
 
 func (s Styler) wrap(code, text string) string {

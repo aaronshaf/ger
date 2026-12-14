@@ -338,15 +338,22 @@ type RevisionBatch struct {
 
 // ResolveBatchEntries validates ALL batch entries pre-flight (including all
 // in_reply_to IDs against parentIndex) and groups them into deterministic
-// per-revision ReviewInput batches. If any entry is invalid or any in_reply_to
-// ID is missing, an error is returned and nothing should be posted.
-func ResolveBatchEntries(entries []BatchEntry, parentIndex map[string]CommentInfo, topMessage string) ([]RevisionBatch, error) {
+// per-revision ReviewInput batches. If currentPatchSet > 0, entries targeting
+// "current" are coalesced with replies targeting currentPatchSet so only one
+// review POST is sent for that patchset. If any entry is invalid or any
+// in_reply_to ID is missing, an error is returned and nothing should be posted.
+func ResolveBatchEntries(entries []BatchEntry, parentIndex map[string]CommentInfo, topMessage string, currentPatchSet int) ([]RevisionBatch, error) {
 	if len(entries) == 0 {
 		return nil, apperr.New(apperr.KindValidation, "batch input contains no comments")
 	}
 
 	var missingIDs []string
 	var resolved []ResolvedBatchComment
+
+	defaultRev := "current"
+	if currentPatchSet > 0 {
+		defaultRev = strconv.Itoa(currentPatchSet)
+	}
 
 	for i, e := range entries {
 		idx := i + 1
@@ -355,6 +362,12 @@ func ResolveBatchEntries(entries []BatchEntry, parentIndex map[string]CommentInf
 		}
 		if e.Side != "" && e.Side != "PARENT" && e.Side != "REVISION" {
 			return nil, apperr.New(apperr.KindValidation, "batch entry %d: invalid side %q (must be PARENT or REVISION)", idx, e.Side)
+		}
+		if e.Line < 0 {
+			return nil, apperr.New(apperr.KindValidation, "batch entry %d: line must be a positive integer", idx)
+		}
+		if e.PatchSet < 0 {
+			return nil, apperr.New(apperr.KindValidation, "batch entry %d: patch_set must be a positive integer", idx)
 		}
 
 		filePath := e.File
@@ -375,6 +388,9 @@ func ResolveBatchEntries(entries []BatchEntry, parentIndex map[string]CommentInf
 			if e.PatchSet > 0 {
 				r.PatchSet = e.PatchSet
 				r.Revision = strconv.Itoa(e.PatchSet)
+			} else if r.Revision == "current" && currentPatchSet > 0 {
+				r.PatchSet = currentPatchSet
+				r.Revision = defaultRev
 			}
 			resolved = append(resolved, ResolvedBatchComment{
 				Revision: r.Revision,
@@ -400,14 +416,16 @@ func ResolveBatchEntries(entries []BatchEntry, parentIndex map[string]CommentInf
 			input.Line = e.Line
 		}
 
-		rev := "current"
+		rev := defaultRev
+		ps := currentPatchSet
 		if e.PatchSet > 0 {
+			ps = e.PatchSet
 			rev = strconv.Itoa(e.PatchSet)
 		}
 
 		resolved = append(resolved, ResolvedBatchComment{
 			Revision: rev,
-			PatchSet: e.PatchSet,
+			PatchSet: ps,
 			Path:     filePath,
 			Input:    input,
 		})
@@ -463,10 +481,10 @@ func ResolveBatchEntries(entries []BatchEntry, parentIndex map[string]CommentInf
 	}
 
 	if strings.TrimSpace(topMessage) != "" && len(batches) > 0 {
-		// Attach overall review message to "current" batch if present, otherwise last batch.
+		// Attach overall review message to current revision batch if present, otherwise last batch.
 		attached := false
 		for i := range batches {
-			if batches[i].Revision == "current" {
+			if batches[i].Revision == defaultRev {
 				batches[i].Review.Message = strings.TrimSpace(topMessage)
 				attached = true
 				break

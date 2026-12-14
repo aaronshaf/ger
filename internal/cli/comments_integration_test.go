@@ -208,7 +208,7 @@ func TestBatchInReplyToPreflightAndGrouping(t *testing.T) {
 		t.Fatalf("pre-flight failure must send ZERO POSTs, got %d", len(srv.GetPostedReviews()))
 	}
 
-	// 2. Valid mixed batch: replies targeting PS1, PS2, PS3 + new inline comment on current -> grouped into 4 POSTs!
+	// 2. Valid mixed batch: replies targeting PS1, PS2, PS3 + new inline comment on current (PS3) -> coalesced into 3 POSTs (1, 2, 3)!
 	goodBatch := `[
 		{"in_reply_to": "c_commit_ps1", "message": "Fixed commit msg"},
 		{"in_reply_to": "c_ps_level_ps2", "message": "Addressed retries"},
@@ -216,17 +216,22 @@ func TestBatchInReplyToPreflightAndGrouping(t *testing.T) {
 		{"in_reply_to": "c_threadB_reply", "message": "Benchmarks attached"},
 		{"file": "src/cache.go", "line": 12, "message": "New note", "unresolved": true}
 	]`
-	rGood := runCLI(t, "", goodBatch, "comment", "12345", "--batch", "--json")
+	rGood := runCLI(t, "", goodBatch, "comment", "12345", "--batch", "-m", "Batch summary", "--json")
 	rGood.wantCode(t, 0)
 	rGood.wantOut(t, `"/COMMIT_MSG"`, `"/PATCHSET_LEVEL"`, `"in_reply_to": "c_commit_ps1"`)
 
 	posted := srv.GetPostedReviews()
-	if len(posted) != 4 {
-		t.Fatalf("expected 4 grouped revision POSTs (1, 2, 3, current), got %d", len(posted))
+	if len(posted) != 3 {
+		t.Fatalf("expected 3 grouped revision POSTs (1, 2, 3 coalesced with current), got %d", len(posted))
 	}
-	revs := []string{posted[0].Revision, posted[1].Revision, posted[2].Revision, posted[3].Revision}
-	if strings.Join(revs, ",") != "1,2,3,current" {
+	revs := []string{posted[0].Revision, posted[1].Revision, posted[2].Revision}
+	if strings.Join(revs, ",") != "1,2,3" {
 		t.Fatalf("unexpected revision POST sequence: %v", revs)
+	}
+	// PS3 batch should coalesce c_threadB_reply + new inline comment AND attach -m summary.
+	ps3 := posted[2]
+	if len(ps3.Body.Comments["src/cache.go"]) != 2 || ps3.Body.Message != "Batch summary" {
+		t.Errorf("expected PS3 batch to coalesce reply + fresh comment + summary, got %+v", ps3.Body)
 	}
 	// PS2 batch should contain BOTH /PATCHSET_LEVEL and src/cache.go replies in a single POST!
 	ps2 := posted[1].Body.Comments
@@ -242,4 +247,7 @@ func TestBatchInReplyToPreflightAndGrouping(t *testing.T) {
 	if ps2["src/cache.go"][0].Side != "PARENT" || ps2["src/cache.go"][0].Range == nil {
 		t.Errorf("expected inherited side & range in batch reply, got %+v", ps2["src/cache.go"][0])
 	}
+
+	// 3. Negative --line rejected with exit 64.
+	runCLI(t, "", "", "comment", "12345", "--file", "src/cache.go", "--line", "-5", "-m", "bad").wantCode(t, 64)
 }

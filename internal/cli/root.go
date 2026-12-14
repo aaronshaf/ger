@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -107,8 +108,10 @@ func (e *Env) readPipedStdin(ctx context.Context) (string, bool, error) {
 	if e.Stdin == nil {
 		return "", false, nil
 	}
-	if f, ok := e.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		return "", false, nil
+	if f, ok := e.Stdin.(*os.File); ok {
+		if fd := f.Fd(); fd <= math.MaxInt && term.IsTerminal(int(fd)) {
+			return "", false, nil
+		}
 	}
 	type res struct {
 		data []byte
@@ -359,9 +362,7 @@ func (e *errWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *errWriter) Fd() uintptr {
-	if f, ok := e.w.(interface{ Fd() uintptr }); ok {
-		return f.Fd()
-	}
-	return ^uintptr(0)
+// Unwrap exposes the underlying writer so terminal detection sees through it.
+func (e *errWriter) Unwrap() io.Writer {
+	return e.w
 }

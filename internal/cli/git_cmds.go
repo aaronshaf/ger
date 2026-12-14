@@ -68,7 +68,7 @@ func newInstallHookCmd(env *Env) *cobra.Command {
 
 			content, err := client.DownloadCommitMsgHook(cmd.Context())
 			if err != nil {
-				return apperr.Wrap(apperr.KindNetwork, err, "Failed to download commit-msg hook: %v", err)
+				return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to download commit-msg hook: %v", err)
 			}
 			if _, err := git.WriteCommitMsgHook(cmd.Context(), env.WorkDir, content); err != nil {
 				return err
@@ -136,35 +136,43 @@ func newPushCmd(env *Env) *cobra.Command {
 				return apperr.New(apperr.KindGit, "No git remote found matching Gerrit host: %s\nPlease ensure your git remote points to the Gerrit server.", cfg.NormalizedHost())
 			}
 
-			// Ensure HEAD commit has a Change-Id (auto-install hook & amend if missing).
+			// Ensure HEAD commit has a Change-Id (auto-install hook & amend if missing;
+			// skip mutations when --dry-run is active).
 			if !git.CommitHasChangeID(cmd.Context(), env.WorkDir, "HEAD") {
-				hasHook, err := git.HasCommitMsgHook(cmd.Context(), env.WorkDir)
-				if err != nil {
-					return err
-				}
-				if !hasHook {
-					env.printf("Installing commit-msg hook from %s...\n", cfg.NormalizedHost())
-					content, err := client.DownloadCommitMsgHook(cmd.Context())
-					if err != nil {
-						return apperr.Wrap(apperr.KindNetwork, err, "Failed to download commit-msg hook: %v", err)
-					}
-					if _, err := git.WriteCommitMsgHook(cmd.Context(), env.WorkDir, content); err != nil {
-						return err
-					}
-					env.println("commit-msg hook installed successfully")
-					env.println("Amending commit to add Change-Id...")
-					if err := git.AmendWithChangeID(cmd.Context(), env.WorkDir); err != nil {
-						return err
-					}
-					env.println("Change-Id added to commit")
+				if dryRun {
+					env.println(env.outStyle().Yellow("Note: HEAD commit is missing Change-Id (skipping hook install/amend in --dry-run mode)"))
 				} else {
-					return apperr.New(apperr.KindGit, "Commit is missing Change-Id. The commit-msg hook is installed but did not run.\nPlease amend your commit: git commit --amend")
+					hasHook, err := git.HasCommitMsgHook(cmd.Context(), env.WorkDir)
+					if err != nil {
+						return err
+					}
+					if !hasHook {
+						env.printf("Installing commit-msg hook from %s...\n", cfg.NormalizedHost())
+						content, err := client.DownloadCommitMsgHook(cmd.Context())
+						if err != nil {
+							return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to download commit-msg hook: %v", err)
+						}
+						if _, err := git.WriteCommitMsgHook(cmd.Context(), env.WorkDir, content); err != nil {
+							return err
+						}
+						env.println("commit-msg hook installed successfully")
+						env.println("Amending commit to add Change-Id...")
+						if err := git.AmendWithChangeID(cmd.Context(), env.WorkDir); err != nil {
+							return err
+						}
+						env.println("Change-Id added to commit")
+					} else {
+						return apperr.New(apperr.KindGit, "Commit is missing Change-Id. The commit-msg hook is installed but did not run.\nPlease amend your commit: git commit --amend")
+					}
 				}
 			}
 
 			targetBranch := branch
 			if targetBranch == "" {
 				targetBranch = git.DetectTargetBranch(cmd.Context(), env.WorkDir, remote)
+			}
+			if err := git.ValidateGitSafe(targetBranch, "target branch"); err != nil {
+				return err
 			}
 			refspec := git.BuildPushRefspec(targetBranch, git.PushSpecOptions{
 				Topic:     topic,
@@ -309,7 +317,7 @@ func newCheckoutCmd(env *Env) *cobra.Command {
 			}
 			remote := remoteFlag
 			if remote == "" {
-				remote = git.FindMatchingRemote(cmd.Context(), env.WorkDir, cfg.NormalizedHost(), "push")
+				remote = git.FindMatchingRemote(cmd.Context(), env.WorkDir, cfg.NormalizedHost(), "fetch")
 			}
 			if remote == "" {
 				remote = "origin"
