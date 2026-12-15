@@ -312,13 +312,68 @@ type CommentInput struct {
 
 // ReviewInput is the payload for POST /a/changes/{id}/revisions/{rev}/review.
 type ReviewInput struct {
-	Message        string                    `json:"message,omitempty"`
-	Tag            string                    `json:"tag,omitempty"`
-	Labels         map[string]int            `json:"labels,omitempty"`
-	Comments       map[string][]CommentInput `json:"comments,omitempty"`
-	Notify         string                    `json:"notify,omitempty"`
-	Ready          bool                      `json:"ready,omitempty"`
-	WorkInProgress bool                      `json:"work_in_progress,omitempty"`
+	Message                          string                    `json:"message,omitempty"`
+	Tag                              string                    `json:"tag,omitempty"`
+	Labels                           map[string]int            `json:"labels,omitempty"`
+	Comments                         map[string][]CommentInput `json:"comments,omitempty"`
+	Drafts                           string                    `json:"drafts,omitempty"`
+	Notify                           string                    `json:"notify,omitempty"`
+	OmitDuplicateComments            bool                      `json:"omit_duplicate_comments,omitempty"`
+	Ready                            bool                      `json:"ready,omitempty"`
+	WorkInProgress                   bool                      `json:"work_in_progress,omitempty"`
+	AddToAttentionSet                []AttentionInput          `json:"add_to_attention_set,omitempty"`
+	RemoveFromAttentionSet           []AttentionInput          `json:"remove_from_attention_set,omitempty"`
+	IgnoreAutomaticAttentionSetRules bool                      `json:"ignore_automatic_attention_set_rules,omitempty"`
+}
+
+// DraftInput is the payload for PUT /a/changes/{id}/revisions/{rev}/drafts.
+type DraftInput struct {
+	Path       string        `json:"path"`
+	Side       string        `json:"side,omitempty"`
+	Line       int           `json:"line,omitempty"`
+	Range      *CommentRange `json:"range,omitempty"`
+	InReplyTo  string        `json:"in_reply_to,omitempty"`
+	Message    string        `json:"message"`
+	Unresolved *bool         `json:"unresolved,omitempty"`
+}
+
+// MergeableInfo is the response from GET /a/changes/{id}/revisions/{rev}/mergeable.
+type MergeableInfo struct {
+	SubmitType    string   `json:"submit_type,omitempty"`
+	Strategy      string   `json:"strategy,omitempty"`
+	Mergeable     bool     `json:"mergeable"`
+	CommitMerged  bool     `json:"commit_merged,omitempty"`
+	ContentMerged bool     `json:"content_merged,omitempty"`
+	Conflicts     []string `json:"conflicts,omitempty"`
+}
+
+// RevertInput is the payload for POST /a/changes/{id}/revert.
+type RevertInput struct {
+	Message string `json:"message,omitempty"`
+	Topic   string `json:"topic,omitempty"`
+	Notify  string `json:"notify,omitempty"`
+}
+
+// MoveInput is the payload for POST /a/changes/{id}/move.
+type MoveInput struct {
+	DestinationBranch string `json:"destination_branch"`
+	Message           string `json:"message,omitempty"`
+	KeepAllVotes      bool   `json:"keep_all_votes,omitempty"`
+}
+
+// CherryPickInput is the payload for POST /a/changes/{id}/revisions/{rev}/cherrypick.
+type CherryPickInput struct {
+	Message        string `json:"message,omitempty"`
+	Destination    string `json:"destination"`
+	Base           string `json:"base,omitempty"`
+	KeepReviewers  bool   `json:"keep_reviewers,omitempty"`
+	AllowConflicts bool   `json:"allow_conflicts,omitempty"`
+	Notify         string `json:"notify,omitempty"`
+}
+
+// PrivateInput is the payload for POST/DELETE /a/changes/{id}/private.
+type PrivateInput struct {
+	Message string `json:"message,omitempty"`
 }
 
 // RobotCommentInfo represents a robot/CI comment returned by Gerrit.

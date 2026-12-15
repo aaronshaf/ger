@@ -45,8 +45,12 @@ type Server struct {
 	mu                sync.Mutex
 	Changes           map[string]*gerrit.ChangeInfo
 	Comments          map[string]map[string][]gerrit.CommentInfo
+	Drafts            map[string]map[string][]gerrit.CommentInfo
+	PortedComments    map[string]map[string][]gerrit.CommentInfo
 	RobotComments     map[string]map[string][]gerrit.RobotCommentInfo
 	Files             map[string]map[string]gerrit.FileInfo
+	FileContents      map[string]string // key: "<path>" or "parent<n>:<path>"
+	Mergeable         map[string]*gerrit.MergeableInfo
 	BaseFiles         map[string]map[string]gerrit.FileInfo // key: "<num>:<base>"
 	FileDiffs         map[string]*gerrit.FileDiffContent
 	BaseFileDiffs     map[string]*gerrit.FileDiffContent // key: "<base>:<path>"
@@ -72,8 +76,12 @@ func New() *Server {
 	s := &Server{
 		Changes:           map[string]*gerrit.ChangeInfo{},
 		Comments:          map[string]map[string][]gerrit.CommentInfo{},
+		Drafts:            map[string]map[string][]gerrit.CommentInfo{},
+		PortedComments:    map[string]map[string][]gerrit.CommentInfo{},
 		RobotComments:     map[string]map[string][]gerrit.RobotCommentInfo{},
 		Files:             map[string]map[string]gerrit.FileInfo{},
+		FileContents:      map[string]string{},
+		Mergeable:         map[string]*gerrit.MergeableInfo{},
 		BaseFiles:         map[string]map[string]gerrit.FileInfo{},
 		FileDiffs:         map[string]*gerrit.FileDiffContent{},
 		BaseFileDiffs:     map[string]*gerrit.FileDiffContent{},
@@ -373,6 +381,40 @@ func (s *Server) seedDefaults() {
 			},
 		},
 	}
+	s.Drafts["12345"] = map[string][]gerrit.CommentInfo{
+		"src/cache.go": {
+			{
+				ID:         "d_ps3_1",
+				PatchSet:   3,
+				Line:       11,
+				Message:    "Draft: consider TTL eviction",
+				Author:     &gerrit.AccountInfo{AccountID: 1001, Name: "Alice Example", Email: "alice@example.com"},
+				Updated:    "2026-01-12 16:00:00.000000000",
+				Unresolved: &t,
+			},
+		},
+	}
+	s.PortedComments["12345"] = map[string][]gerrit.CommentInfo{
+		"src/cache.go": {
+			{
+				ID:         "c_threadB_root",
+				PatchSet:   2,
+				Line:       28,
+				Side:       "REVISION",
+				Message:    "Why remove the fallback path?",
+				Author:     &gerrit.AccountInfo{AccountID: 1002, Name: "Bob Reviewer", Email: "bob@example.com"},
+				Updated:    "2026-01-11 12:00:00.000000000",
+				Unresolved: &t,
+			},
+		},
+	}
+	s.FileContents["src/cache.go"] = "package cache\n\nimport \"sync\"\n\ntype Store struct {\n  mu sync.RWMutex\n}\n"
+	s.FileContents["parent1:src/cache.go"] = "package cache\n\nimport \"sync\"\n\ntype Store struct {\n  mu sync.Mutex\n}\n"
+	s.Mergeable["12345"] = &gerrit.MergeableInfo{
+		SubmitType: "CHERRY_PICK",
+		Strategy:   "recursive",
+		Mergeable:  true,
+	}
 	s.BaseFiles["12345:2"] = map[string]gerrit.FileInfo{
 		"src/cache.go": {Status: "M", LinesInserted: 4, LinesDeleted: 1},
 	}
@@ -572,6 +614,16 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 		return
 	}
 
+	// GET /changes/{id}/drafts (all patchsets)
+	if len(parts) == 2 && parts[1] == "drafts" && r.Method == http.MethodGet {
+		dm := s.Drafts[numKey]
+		if dm == nil {
+			dm = map[string][]gerrit.CommentInfo{}
+		}
+		s.writeGerritJSON(w, dm)
+		return
+	}
+
 	// GET /changes/{id}/robotcomments
 	if len(parts) == 2 && parts[1] == "robotcomments" && r.Method == http.MethodGet {
 		cm := s.RobotComments[numKey]
@@ -691,6 +743,32 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 			ch.Status = "MERGED"
 			s.writeGerritJSON(w, gerrit.SubmitInfo{Status: "MERGED", ChangeID: ch.ChangeID})
 			return
+		case "revert":
+			var in gerrit.RevertInput
+			_ = json.Unmarshal(body, &in)
+			revCh := &gerrit.ChangeInfo{
+				ID:       ch.Project + "~" + ch.Branch + "~I" + strings.Repeat("e", 40),
+				Project:  ch.Project,
+				Branch:   ch.Branch,
+				ChangeID: "I" + strings.Repeat("e", 40),
+				Subject:  fmt.Sprintf("Revert \"%s\"", ch.Subject),
+				Status:   "NEW",
+				Number:   ch.Number + 100,
+				Topic:    in.Topic,
+			}
+			s.Changes[strconv.Itoa(revCh.Number)] = revCh
+			s.writeGerritJSON(w, revCh)
+			return
+		case "move":
+			var in gerrit.MoveInput
+			_ = json.Unmarshal(body, &in)
+			ch.Branch = in.DestinationBranch
+			s.writeGerritJSON(w, ch)
+			return
+		case "private":
+			ch.IsPrivate = true
+			s.writeGerritJSON(w, ch)
+			return
 		case "reviewers":
 			var in gerrit.ReviewerInput
 			_ = json.Unmarshal(body, &in)
@@ -704,6 +782,13 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 			s.writeGerritJSON(w, res)
 			return
 		}
+	}
+
+	// DELETE /changes/{id}/private
+	if len(parts) == 2 && parts[1] == "private" && r.Method == http.MethodDelete {
+		ch.IsPrivate = false
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 
 	// GET /changes/{id}/reviewers
@@ -783,6 +868,97 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 				return
 			}
 			http.Error(w, "diff not found", http.StatusNotFound)
+			return
+		case sub == "files" && len(parts) == 6 && parts[5] == "content" && r.Method == http.MethodGet:
+			fp, _ := url.PathUnescape(parts[4])
+			key := fp
+			if pStr := r.URL.Query().Get("parent"); pStr != "" {
+				key = "parent" + pStr + ":" + fp
+			}
+			if content, ok := s.FileContents[key]; ok {
+				_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(content))))
+				return
+			}
+			http.Error(w, "file content not found", http.StatusNotFound)
+			return
+		case sub == "mergeable" && len(parts) == 4 && r.Method == http.MethodGet:
+			m := s.Mergeable[numKey]
+			if m == nil {
+				m = &gerrit.MergeableInfo{SubmitType: "MERGE_IF_NECESSARY", Mergeable: true}
+			}
+			s.writeGerritJSON(w, m)
+			return
+		case sub == "ported_comments" && len(parts) == 4 && r.Method == http.MethodGet:
+			pc := s.PortedComments[numKey]
+			if pc == nil {
+				pc = map[string][]gerrit.CommentInfo{}
+			}
+			s.writeGerritJSON(w, pc)
+			return
+		case sub == "drafts" && len(parts) == 4 && r.Method == http.MethodPut:
+			var in gerrit.DraftInput
+			_ = json.Unmarshal(body, &in)
+			ps := ch.CurrentPatchSetNumber()
+			if n, err := strconv.Atoi(rev); err == nil && n > 0 {
+				ps = n
+			}
+			if s.Drafts[numKey] == nil {
+				s.Drafts[numKey] = map[string][]gerrit.CommentInfo{}
+			}
+			id := fmt.Sprintf("draft_%d_%d", ps, len(s.Drafts[numKey][in.Path])+1)
+			created := gerrit.CommentInfo{
+				ID:         id,
+				Path:       in.Path,
+				PatchSet:   ps,
+				Side:       in.Side,
+				Line:       in.Line,
+				Range:      in.Range,
+				InReplyTo:  in.InReplyTo,
+				Message:    in.Message,
+				Unresolved: in.Unresolved,
+				Updated:    "2026-01-12 16:30:00.000000000",
+			}
+			s.Drafts[numKey][in.Path] = append(s.Drafts[numKey][in.Path], created)
+			s.writeGerritJSON(w, created)
+			return
+		case sub == "drafts" && len(parts) == 5 && r.Method == http.MethodDelete:
+			did, _ := url.PathUnescape(parts[4])
+			found := false
+			for fp, list := range s.Drafts[numKey] {
+				filtered := list[:0]
+				for _, d := range list {
+					if d.ID == did {
+						found = true
+						continue
+					}
+					filtered = append(filtered, d)
+				}
+				if len(filtered) == 0 {
+					delete(s.Drafts[numKey], fp)
+				} else {
+					s.Drafts[numKey][fp] = filtered
+				}
+			}
+			if !found {
+				http.Error(w, "draft not found", http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case sub == "cherrypick" && len(parts) == 4 && r.Method == http.MethodPost:
+			var in gerrit.CherryPickInput
+			_ = json.Unmarshal(body, &in)
+			cpCh := &gerrit.ChangeInfo{
+				ID:       ch.Project + "~" + in.Destination + "~" + ch.ChangeID,
+				Project:  ch.Project,
+				Branch:   in.Destination,
+				ChangeID: ch.ChangeID,
+				Subject:  ch.Subject,
+				Status:   "NEW",
+				Number:   ch.Number + 200,
+			}
+			s.Changes[strconv.Itoa(cpCh.Number)] = cpCh
+			s.writeGerritJSON(w, cpCh)
 			return
 		case sub == "related" && len(parts) == 4 && r.Method == http.MethodGet:
 			rel := s.RelatedChanges[numKey]

@@ -772,6 +772,200 @@ func (c *Client) GetRobotComments(ctx context.Context, changeID string) (map[str
 	return comments, nil
 }
 
+// GetPortedComments retrieves inline comments ported onto revisionID via
+// GET /a/changes/{id}/revisions/{rev}/ported_comments.
+func (c *Client) GetPortedComments(ctx context.Context, changeID, revisionID string) (map[string][]CommentInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	if revisionID == "" {
+		revisionID = "current"
+	}
+	path := fmt.Sprintf("/a/changes/%s/revisions/%s/ported_comments", neturl.PathEscape(norm), neturl.PathEscape(revisionID))
+	var comments map[string][]CommentInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &comments); err != nil {
+		return nil, err
+	}
+	if comments == nil {
+		comments = map[string][]CommentInfo{}
+	}
+	return comments, nil
+}
+
+// GetDrafts retrieves all unpublished draft comments belonging to the caller
+// across all patchsets via GET /a/changes/{id}/drafts.
+func (c *Client) GetDrafts(ctx context.Context, changeID string) (map[string][]CommentInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/drafts", neturl.PathEscape(norm))
+	var drafts map[string][]CommentInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &drafts); err != nil {
+		return nil, err
+	}
+	if drafts == nil {
+		drafts = map[string][]CommentInfo{}
+	}
+	return drafts, nil
+}
+
+// CreateDraft creates a draft comment on a revision via
+// PUT /a/changes/{id}/revisions/{rev}/drafts.
+func (c *Client) CreateDraft(ctx context.Context, changeID, revisionID string, input DraftInput) (*CommentInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	if revisionID == "" {
+		revisionID = "current"
+	}
+	path := fmt.Sprintf("/a/changes/%s/revisions/%s/drafts", neturl.PathEscape(norm), neturl.PathEscape(revisionID))
+	var created CommentInfo
+	if err := c.doJSON(ctx, http.MethodPut, path, input, &created); err != nil {
+		return nil, err
+	}
+	if created.Path == "" {
+		created.Path = input.Path
+	}
+	return &created, nil
+}
+
+// DeleteDraft deletes a draft comment via
+// DELETE /a/changes/{id}/revisions/{rev}/drafts/{draft-id}.
+func (c *Client) DeleteDraft(ctx context.Context, changeID, revisionID, draftID string) error {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return err
+	}
+	if revisionID == "" {
+		revisionID = "current"
+	}
+	path := fmt.Sprintf("/a/changes/%s/revisions/%s/drafts/%s",
+		neturl.PathEscape(norm), neturl.PathEscape(revisionID), neturl.PathEscape(draftID))
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// GetFileContent fetches raw file content for a revision (base64-decoded) via
+// GET /a/changes/{id}/revisions/{rev}/files/{file}/content. When parent > 0,
+// fetches the file from the 1-based parent commit instead.
+func (c *Client) GetFileContent(ctx context.Context, changeID, revisionID, filePath string, parent int) ([]byte, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	if revisionID == "" {
+		revisionID = "current"
+	}
+	path := fmt.Sprintf("/a/changes/%s/revisions/%s/files/%s/content",
+		neturl.PathEscape(norm), neturl.PathEscape(revisionID), neturl.PathEscape(filePath))
+	if parent > 0 {
+		path += fmt.Sprintf("?parent=%d", parent)
+	}
+	raw, err := c.doRaw(ctx, http.MethodGet, path, nil, true, c.maxText)
+	if err != nil {
+		return nil, err
+	}
+	cleaned := strings.TrimSpace(string(raw))
+	if cleaned == "" {
+		return []byte{}, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil {
+		return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to decode base64 file content: %v", err)
+	}
+	return decoded, nil
+}
+
+// GetMergeable retrieves mergeability information for a revision via
+// GET /a/changes/{id}/revisions/{rev}/mergeable.
+func (c *Client) GetMergeable(ctx context.Context, changeID, revisionID string) (*MergeableInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	if revisionID == "" {
+		revisionID = "current"
+	}
+	path := fmt.Sprintf("/a/changes/%s/revisions/%s/mergeable", neturl.PathEscape(norm), neturl.PathEscape(revisionID))
+	var info MergeableInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// RevertChange creates a revert change for a merged change via POST /a/changes/{id}/revert.
+func (c *Client) RevertChange(ctx context.Context, changeID string, input RevertInput) (*ChangeInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/revert", neturl.PathEscape(norm))
+	var ch ChangeInfo
+	if err := c.doJSON(ctx, http.MethodPost, path, input, &ch); err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+// MoveChange moves an open change to another destination branch via POST /a/changes/{id}/move.
+func (c *Client) MoveChange(ctx context.Context, changeID string, input MoveInput) (*ChangeInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/move", neturl.PathEscape(norm))
+	var ch ChangeInfo
+	if err := c.doJSON(ctx, http.MethodPost, path, input, &ch); err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+// CherryPickRevision server-side cherry-picks a revision to another branch via
+// POST /a/changes/{id}/revisions/{rev}/cherrypick.
+func (c *Client) CherryPickRevision(ctx context.Context, changeID, revisionID string, input CherryPickInput) (*ChangeInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	if revisionID == "" {
+		revisionID = "current"
+	}
+	path := fmt.Sprintf("/a/changes/%s/revisions/%s/cherrypick", neturl.PathEscape(norm), neturl.PathEscape(revisionID))
+	var ch ChangeInfo
+	if err := c.doJSON(ctx, http.MethodPost, path, input, &ch); err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+// SetPrivate marks a change as private via POST /a/changes/{id}/private.
+func (c *Client) SetPrivate(ctx context.Context, changeID, message string) error {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/a/changes/%s/private", neturl.PathEscape(norm))
+	return c.doJSON(ctx, http.MethodPost, path, PrivateInput{Message: message}, nil)
+}
+
+// UnsetPrivate unmarks a private change via DELETE /a/changes/{id}/private.
+func (c *Client) UnsetPrivate(ctx context.Context, changeID, message string) error {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/a/changes/%s/private", neturl.PathEscape(norm))
+	var payload any
+	if message != "" {
+		payload = PrivateInput{Message: message}
+	}
+	return c.doJSON(ctx, http.MethodDelete, path, payload, nil)
+}
+
 // GetAttentionSet retrieves the current attention set of a change.
 // Gerrit's GET /changes/{id}/attention returns a JSON array of AttentionSetEntry
 // (unlike ChangeInfo.attention_set which is a map); this method handles both shapes.
