@@ -3,6 +3,8 @@ package cli
 import (
 	"sort"
 	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -27,6 +29,12 @@ func newDiffCmd(env *Env) *cobra.Command {
 		Short: "Get diff for a change (auto-detects from HEAD if omitted)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("patchset") && patchset <= 0 {
+				return apperr.New(apperr.KindUsage, "--patchset must be a positive integer")
+			}
+			if cmd.Flags().Changed("base") && strings.TrimSpace(base) == "" {
+				return apperr.New(apperr.KindUsage, "--base must not be empty")
+			}
 			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
 				return err
 			}
@@ -61,7 +69,7 @@ func newDiffCmd(env *Env) *cobra.Command {
 
 			// Mode: files list
 			if effectiveFmt == "files" {
-				filesMap, err := client.GetFiles(cmd.Context(), changeID, rev)
+				filesMap, err := client.GetFilesWithBase(cmd.Context(), changeID, rev, base)
 				if err != nil {
 					return err
 				}
@@ -127,7 +135,7 @@ func newDiffCmd(env *Env) *cobra.Command {
 
 			// Mode: format=json (files map)
 			if effectiveFmt == "json" {
-				filesMap, err := client.GetFiles(cmd.Context(), changeID, rev)
+				filesMap, err := client.GetFilesWithBase(cmd.Context(), changeID, rev, base)
 				if err != nil {
 					return err
 				}
@@ -152,6 +160,48 @@ func newDiffCmd(env *Env) *cobra.Command {
 			}
 
 			// Mode: full unified patch
+			if base != "" {
+				filesMap, err := client.GetFilesWithBase(cmd.Context(), changeID, rev, base)
+				if err != nil {
+					return err
+				}
+				names := make([]string, 0, len(filesMap))
+				for name := range filesMap {
+					if !gerrit.IsMagicFile(name) {
+						names = append(names, name)
+					}
+				}
+				sort.Strings(names)
+				diffs := make([]string, len(names))
+				errs := make([]error, len(names))
+				sem := make(chan struct{}, 8)
+				var wg sync.WaitGroup
+				for i, name := range names {
+					if err := cmd.Context().Err(); err != nil {
+						return err
+					}
+					sem <- struct{}{}
+					wg.Add(1)
+					go func(i int, name string) {
+						defer wg.Done()
+						defer func() { <-sem }()
+						d, err := client.GetFileDiff(cmd.Context(), changeID, name, rev, base)
+						if err != nil {
+							errs[i] = err
+							return
+						}
+						diffs[i] = gerrit.ConvertToUnifiedDiff(d, name)
+					}(i, name)
+				}
+				wg.Wait()
+				for _, err := range errs {
+					if err != nil {
+						return err
+					}
+				}
+				renderStringDiff(env, changeID, strings.Join(diffs, "\n"), jsonOut, xmlOut)
+				return nil
+			}
 			patch, err := client.GetPatch(cmd.Context(), changeID, rev)
 			if err != nil {
 				return err
@@ -165,7 +215,7 @@ func newDiffCmd(env *Env) *cobra.Command {
 	cmd.Flags().BoolVar(&filesOnly, "files-only", false, "List changed files only")
 	cmd.Flags().StringVar(&format, "format", "", "Output format (unified, json, files)")
 	cmd.Flags().IntVar(&patchset, "patchset", 0, "Specific patchset number")
-	cmd.Flags().StringVar(&base, "base", "", "Base patchset to diff against (with --file)")
+	cmd.Flags().StringVar(&base, "base", "", "Base patchset to diff against (inter-patchset diff)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "diff_result")
