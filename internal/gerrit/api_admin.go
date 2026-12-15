@@ -1,13 +1,16 @@
 package gerrit
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	neturl "net/url"
 	"sort"
 	"strconv"
-	"strings"
+
+	"github.com/aaronshaf/ger/internal/apperr"
 )
 
 // ProjectAccessInfo is the access summary Gerrit returns per project from GET /access/.
@@ -61,10 +64,10 @@ type CacheInfo struct {
 
 // ConsistencyCheckInput selects which consistency checks POST /config/server/check.consistency runs.
 type ConsistencyCheckInput struct {
-	CheckAccounts           bool `json:"check_accounts,omitempty"`
-	CheckAccountExternalIDs bool `json:"check_account_external_ids,omitempty"`
-	CheckChanges            bool `json:"check_changes,omitempty"`
-	Fix                     bool `json:"fix,omitempty"`
+	CheckAccounts           bool
+	CheckAccountExternalIDs bool
+	CheckChanges            bool
+	Fix                     bool
 }
 
 // ConsistencyProblemInfo is one problem found by a consistency check.
@@ -76,6 +79,7 @@ type ConsistencyProblemInfo struct {
 // ConsistencyCheckInfo is the response from a consistency check.
 type ConsistencyCheckInfo struct {
 	Problems []ConsistencyProblemInfo `json:"problems"`
+	Raw      map[string]any           `json:"raw,omitempty"`
 }
 
 // TopMenuEntryInfo is one top menu section shown in the Gerrit UI.
@@ -147,8 +151,8 @@ func (c *Client) GetServerInfo(ctx context.Context) (map[string]any, error) {
 	return info, nil
 }
 
-// GetServerSummary returns the plain-text server summary. jvm and gc add JVM and GC detail.
-func (c *Client) GetServerSummary(ctx context.Context, jvm, gc bool) (string, error) {
+// GetServerSummary returns the server SummaryInfo JSON object. jvm and gc add JVM and GC detail.
+func (c *Client) GetServerSummary(ctx context.Context, jvm, gc bool) (map[string]any, error) {
 	q := neturl.Values{}
 	if jvm {
 		q.Set("jvm", "true")
@@ -156,11 +160,14 @@ func (c *Client) GetServerSummary(ctx context.Context, jvm, gc bool) (string, er
 	if gc {
 		q.Set("gc", "true")
 	}
-	raw, err := c.doRaw(ctx, http.MethodGet, withQuery("/a/config/server/summary", q), nil, true, c.maxText)
-	if err != nil {
-		return "", err
+	var summary map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, withQuery("/a/config/server/summary", q), nil, &summary); err != nil {
+		return nil, err
 	}
-	return strings.TrimSpace(string(StripXSSI(raw))), nil
+	if summary == nil {
+		summary = map[string]any{}
+	}
+	return summary, nil
 }
 
 // ListCaches returns all server caches sorted by name.
@@ -248,15 +255,64 @@ func (c *Client) ListCapabilities(ctx context.Context) (any, error) {
 }
 
 // CheckServerConsistency runs the selected consistency checks and returns any problems found.
+// Gerrit expects nested input objects (check_accounts, check_account_external_ids, check_changes)
+// and returns nested *_result objects containing problems arrays.
 func (c *Client) CheckServerConsistency(ctx context.Context, input ConsistencyCheckInput) (*ConsistencyCheckInfo, error) {
-	var out ConsistencyCheckInfo
-	if err := c.doJSON(ctx, http.MethodPost, "/a/config/server/check.consistency", input, &out); err != nil {
+	payload := map[string]any{}
+	if input.CheckAccounts {
+		payload["check_accounts"] = map[string]any{}
+	}
+	if input.CheckAccountExternalIDs {
+		payload["check_account_external_ids"] = map[string]any{}
+	}
+	if input.CheckChanges {
+		changeIn := map[string]any{}
+		if input.Fix {
+			changeIn["fix"] = true
+		}
+		payload["check_changes"] = changeIn
+	}
+	var wire struct {
+		Problems            []ConsistencyProblemInfo `json:"problems"`
+		CheckAccountsResult *struct {
+			Problems []ConsistencyProblemInfo `json:"problems"`
+		} `json:"check_accounts_result"`
+		CheckExternalIDsResult *struct {
+			Problems []ConsistencyProblemInfo `json:"problems"`
+		} `json:"check_account_external_ids_result"`
+		CheckChangesResult *struct {
+			Problems []ConsistencyProblemInfo `json:"problems"`
+		} `json:"check_changes_result"`
+	}
+	var raw map[string]any
+	rawBytes, err := c.doRaw(ctx, http.MethodPost, "/a/config/server/check.consistency", mustMarshalJSON(payload), true, c.maxJSON)
+	if err != nil {
 		return nil, err
 	}
-	if out.Problems == nil {
-		out.Problems = []ConsistencyProblemInfo{}
+	clean := bytes.TrimSpace(StripXSSI(rawBytes))
+	if len(clean) > 0 {
+		if err := json.Unmarshal(clean, &wire); err != nil {
+			return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to parse Gerrit response: %v", err)
+		}
+		_ = json.Unmarshal(clean, &raw)
 	}
-	return &out, nil
+	problems := make([]ConsistencyProblemInfo, 0, len(wire.Problems))
+	problems = append(problems, wire.Problems...)
+	if wire.CheckAccountsResult != nil {
+		problems = append(problems, wire.CheckAccountsResult.Problems...)
+	}
+	if wire.CheckExternalIDsResult != nil {
+		problems = append(problems, wire.CheckExternalIDsResult.Problems...)
+	}
+	if wire.CheckChangesResult != nil {
+		problems = append(problems, wire.CheckChangesResult.Problems...)
+	}
+	return &ConsistencyCheckInfo{Problems: problems, Raw: raw}, nil
+}
+
+func mustMarshalJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }
 
 // ReloadServerConfig reloads the server configuration.

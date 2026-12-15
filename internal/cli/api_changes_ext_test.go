@@ -99,6 +99,8 @@ func setupChangesExtServer(t *testing.T) *extTestHarness {
 			_, _ = w.Write([]byte(")]}'\n" + `{"Code-Review":2}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/a/changes/12345/reviewers/alice/votes/Code-Review":
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/a/changes/12345/reviewers/alice/votes/Code-Review/delete":
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && (r.URL.Path == "/a/changes/12345/actions" || r.URL.Path == "/a/changes/12345/revisions/2/actions"):
 			if h.emptySet {
 				_, _ = w.Write([]byte(")]}'\n{}"))
@@ -319,7 +321,7 @@ func TestChangesExtContractAndFormats(t *testing.T) {
 		{"pure-revert", "", []string{"pure-revert", "12345", "--original", "abc"}, "is a pure revert"},
 		{"revert-submission", "", []string{"revert-submission", "12345", "-m", "revert", "--notify", "all"}, "Revert A"},
 		{"rebase-chain", "", []string{"rebase-chain", "12345", "--base", "main", "--allow-conflicts"}, "Rebased chain"},
-		{"merge-list", "", []string{"merge-list", "12345", "--parent", "1", "--valid"}, "merged commit"},
+		{"merge-list", "", []string{"merge-list", "12345", "--parent", "1", "--links"}, "merged commit"},
 		{"archive stdout", "", []string{"archive", "12345", "--format", "tgz"}, "ARCHIVE_BYTES"},
 		{"archive -o", "", []string{"archive", "12345", "--format", "tgz", "-o", arcFile}, "Wrote 13 bytes"},
 	}
@@ -430,6 +432,8 @@ func TestChangesExtValidationAndErrorPaths(t *testing.T) {
 		{"description bad patchset", []string{"description", "12345", "--patchset", "0"}, "positive integer"},
 		{"assignee both set and delete", []string{"assignee", "12345", "--set", "a", "--delete"}, "mutually exclusive"},
 		{"assignee empty set", []string{"assignee", "12345", "--set", " "}, "cannot be empty"},
+		{"check delete-missing-commit without fix", []string{"check", "12345", "--delete-missing-commit"}, "require --fix"},
+		{"check expect-merged-as without fix", []string{"check", "12345", "--expect-merged-as", "abc"}, "require --fix"},
 		{"revert-submission bad notify", []string{"revert-submission", "12345", "--notify", "bogus"}, "Invalid notify level"},
 		{"merge-list bad patchset", []string{"merge-list", "12345", "--patchset", "0"}, "positive integer"},
 		{"merge-list bad parent", []string{"merge-list", "12345", "--parent", "0"}, "positive integer"},
@@ -465,11 +469,24 @@ func TestChangesExtValidationAndErrorPaths(t *testing.T) {
 	// File I/O error branches: edit put --input missing file, archive -o directory path.
 	missing := filepath.Join(t.TempDir(), "does-not-exist.txt")
 	r := runExtCLI(t, "", "", "edit", "put", "12345", "a.go", "--input", missing)
-	r.wantCode(t, apperr.ExitInternal)
+	r.wantCode(t, apperr.ExitIO)
 
 	dirPath := t.TempDir()
 	r = runExtCLI(t, "", "", "archive", "12345", "-o", dirPath)
-	r.wantCode(t, apperr.ExitInternal)
+	r.wantCode(t, apperr.ExitIO)
+
+	// Relative paths resolve against env.WorkDir.
+	relWork := t.TempDir()
+	if err := os.WriteFile(filepath.Join(relWork, "rel.txt"), []byte("rel-data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r = runExtCLI(t, relWork, "", "edit", "put", "12345", "a.go", "--input", "rel.txt")
+	r.wantCode(t, apperr.ExitOK)
+	r = runExtCLI(t, relWork, "", "archive", "12345", "-o", "out.tgz")
+	r.wantCode(t, apperr.ExitOK)
+	if _, err := os.Stat(filepath.Join(relWork, "out.tgz")); err != nil {
+		t.Fatalf("expected archive written inside WorkDir: %v", err)
+	}
 
 	// Missing change-id (non-git temp dir) errors.
 	nonGit := t.TempDir()

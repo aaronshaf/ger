@@ -274,10 +274,11 @@ func (c *Client) RunProjectGC(ctx context.Context, name string, aggressive, show
 // IndexProject indexes a project.
 func (c *Client) IndexProject(ctx context.Context, name string, async bool) error {
 	path := projectAPIPath(name) + "/index"
+	var body any
 	if async {
-		path += "?async"
+		body = map[string]bool{"async": true}
 	}
-	return c.doJSON(ctx, http.MethodPost, path, nil, nil)
+	return c.doJSON(ctx, http.MethodPost, path, body, nil)
 }
 
 // IndexProjectChanges reindexes all changes for a project.
@@ -317,6 +318,9 @@ func (c *Client) ListBranches(ctx context.Context, project string, limit, start 
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &branches); err != nil {
 		return nil, err
 	}
+	if branches == nil {
+		return []BranchInfo{}, nil
+	}
 	return branches, nil
 }
 
@@ -353,6 +357,9 @@ func (c *Client) GetBranchReflog(ctx context.Context, project, branch string) ([
 	var entries []map[string]any
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &entries); err != nil {
 		return nil, err
+	}
+	if entries == nil {
+		return []map[string]any{}, nil
 	}
 	return entries, nil
 }
@@ -394,6 +401,9 @@ func (c *Client) ListTags(ctx context.Context, project string, limit, start int,
 	var tags []TagInfo
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &tags); err != nil {
 		return nil, err
+	}
+	if tags == nil {
+		return []TagInfo{}, nil
 	}
 	return tags, nil
 }
@@ -489,6 +499,9 @@ func (c *Client) ListDashboards(ctx context.Context, project string) ([]map[stri
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &list); err != nil {
 		return nil, err
 	}
+	if list == nil {
+		return []map[string]any{}, nil
+	}
 	return list, nil
 }
 
@@ -529,6 +542,9 @@ func (c *Client) ListProjectLabels(ctx context.Context, project string, inherite
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &list); err != nil {
 		return nil, err
 	}
+	if list == nil {
+		return []map[string]any{}, nil
+	}
 	return list, nil
 }
 
@@ -552,11 +568,11 @@ func (c *Client) CreateProjectLabel(ctx context.Context, project, labelName stri
 	return out, nil
 }
 
-// SetProjectLabel updates a label on a project.
+// SetProjectLabel updates a label on a project via PUT /a/projects/{project}/labels/{label}.
 func (c *Client) SetProjectLabel(ctx context.Context, project, labelName string, input map[string]any) (map[string]any, error) {
 	path := fmt.Sprintf("%s/labels/%s", projectAPIPath(project), neturl.PathEscape(labelName))
 	var out map[string]any
-	if err := c.doJSON(ctx, http.MethodPost, path, input, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, path, input, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -577,6 +593,9 @@ func (c *Client) ListProjectSubmitRequirements(ctx context.Context, project stri
 	var list []map[string]any
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &list); err != nil {
 		return nil, err
+	}
+	if list == nil {
+		return []map[string]any{}, nil
 	}
 	return list, nil
 }
@@ -601,11 +620,11 @@ func (c *Client) CreateProjectSubmitRequirement(ctx context.Context, project, re
 	return out, nil
 }
 
-// UpdateProjectSubmitRequirement updates a submit requirement.
+// UpdateProjectSubmitRequirement updates a submit requirement via PUT /a/projects/{project}/submit_requirements/{name}.
 func (c *Client) UpdateProjectSubmitRequirement(ctx context.Context, project, reqName string, input map[string]any) (map[string]any, error) {
 	path := fmt.Sprintf("%s/submit_requirements/%s", projectAPIPath(project), neturl.PathEscape(reqName))
 	var out map[string]any
-	if err := c.doJSON(ctx, http.MethodPost, path, input, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, path, input, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

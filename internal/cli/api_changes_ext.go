@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -318,7 +319,7 @@ func newCommitMsgCmd(env *Env) *cobra.Command {
 					fmt.Fprintf(b, "  <full_message>%s</full_message>\n", output.CDATA(info.FullMessage))
 					b.WriteString("  <footers>\n")
 					for _, k := range footerKeys {
-						fmt.Fprintf(b, "    <footer key=%q>%s</footer>\n", output.EscapeXML(k), output.CDATA(info.Footers[k]))
+						fmt.Fprintf(b, "    <footer key=\"%s\">%s</footer>\n", output.EscapeXML(k), output.CDATA(info.Footers[k]))
 					}
 					b.WriteString("  </footers>\n")
 				})
@@ -512,9 +513,13 @@ func newEditPutCmd(env *Env) *cobra.Command {
 			var content []byte
 			switch {
 			case inputChanged:
-				content, err = os.ReadFile(inputPath)
+				resolvedPath := inputPath
+				if !filepath.IsAbs(resolvedPath) && env.WorkDir != "" {
+					resolvedPath = filepath.Join(env.WorkDir, resolvedPath)
+				}
+				content, err = os.ReadFile(resolvedPath)
 				if err != nil {
-					return apperr.Wrap(apperr.KindInternal, err, "Failed to read input file %s: %v", inputPath, err)
+					return apperr.ExitWith(apperr.ExitIO, fmt.Sprintf("Failed to read input file %s: %v", resolvedPath, err), false)
 				}
 			case dataChanged:
 				content = []byte(data)
@@ -1895,6 +1900,9 @@ func newCheckCmd(env *Env) *cobra.Command {
 			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
 				return err
 			}
+			if !fix && (deleteMissingCommits || strings.TrimSpace(expectMergedAs) != "") {
+				return apperr.New(apperr.KindUsage, "--delete-missing-commit and --expect-merged-as require --fix")
+			}
 			changeID, err := actionChangeID(env, cmd, args)
 			if err != nil {
 				return err
@@ -2247,7 +2255,7 @@ func newMergeListCmd(env *Env) *cobra.Command {
 	var (
 		patchset int
 		parent   int
-		valid    bool
+		links    bool
 		jsonOut  bool
 		xmlOut   bool
 	)
@@ -2274,7 +2282,7 @@ func newMergeListCmd(env *Env) *cobra.Command {
 				return err
 			}
 			rev := revisionFor(patchset)
-			commits, err := client.GetMergeList(cmd.Context(), changeID, rev, parent, valid)
+			commits, err := client.GetMergeList(cmd.Context(), changeID, rev, parent, links)
 			if err != nil {
 				return err
 			}
@@ -2322,7 +2330,7 @@ func newMergeListCmd(env *Env) *cobra.Command {
 	}
 	cmd.Flags().IntVar(&patchset, "patchset", 0, "Patchset number (default: current)")
 	cmd.Flags().IntVar(&parent, "parent", 0, "1-based parent commit number")
-	cmd.Flags().BoolVar(&valid, "valid", false, "Include only valid commits")
+	cmd.Flags().BoolVar(&links, "links", false, "Include web links for each commit")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "merge_list_result")
@@ -2365,8 +2373,12 @@ func newArchiveCmd(env *Env) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(outputPath) != "" {
-				if err := os.WriteFile(outputPath, data, 0o644); err != nil { //nolint:gosec // user-requested archive output path
-					return apperr.Wrap(apperr.KindInternal, err, "Failed to write archive to %s: %v", outputPath, err)
+				resolvedOut := outputPath
+				if !filepath.IsAbs(resolvedOut) && env.WorkDir != "" {
+					resolvedOut = filepath.Join(env.WorkDir, resolvedOut)
+				}
+				if err := os.WriteFile(resolvedOut, data, 0o644); err != nil { //nolint:gosec // user-requested archive output path
+					return apperr.ExitWith(apperr.ExitIO, fmt.Sprintf("Failed to write archive to %s: %v", resolvedOut, err), false)
 				}
 				switch {
 				case jsonOut:

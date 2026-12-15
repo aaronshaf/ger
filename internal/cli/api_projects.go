@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -82,41 +83,19 @@ func writeJSONArrayXML(env *Env, indent, tag string, items []map[string]any) {
 }
 
 func writeMapXML(env *Env, indent string, m map[string]any) {
-	for k, v := range m {
-		switch val := v.(type) {
-		case string:
-			env.printf("%s<%s>%s</%s>\n", indent, output.EscapeXML(k), output.CDATA(val), output.EscapeXML(k))
-		case float64:
-			env.printf("%s<%s>%v</%s>\n", indent, output.EscapeXML(k), val, output.EscapeXML(k))
-		case bool:
-			env.printf("%s<%s>%t</%s>\n", indent, output.EscapeXML(k), val, output.EscapeXML(k))
-		case []any:
-			env.printf("%s<%s>\n", indent, output.EscapeXML(k))
-			for _, el := range val {
-				if sm, ok := el.(map[string]any); ok {
-					env.printf("%s  <entry>\n", indent)
-					writeMapXML(env, indent+"    ", sm)
-					env.printf("%s  </entry>\n", indent)
-				} else {
-					env.printf("%s  <entry>%s</entry>\n", indent, output.CDATA(fmtAny(el)))
-				}
-			}
-			env.printf("%s</%s>\n", indent, output.EscapeXML(k))
-		default:
-			env.printf("%s<%s>%s</%s>\n", indent, output.EscapeXML(k), output.CDATA(fmtAny(v)), output.EscapeXML(k))
-		}
-	}
-}
-
-func fmtAny(v any) string {
-	if v == nil {
-		return ""
-	}
-	b, err := json.Marshal(v)
+	tree, err := jsonTree(m)
 	if err != nil {
-		return ""
+		return
 	}
-	return string(b)
+	obj, ok := tree.(map[string]any)
+	if !ok {
+		return
+	}
+	var sb strings.Builder
+	for _, k := range sortedKeysStatusFirst(obj) {
+		writeXMLNode(&sb, k, obj[k], indent)
+	}
+	env.printf("%s", sb.String())
 }
 
 func readJSONFlag(raw string) (map[string]any, error) {
@@ -127,6 +106,9 @@ func readJSONFlag(raw string) (map[string]any, error) {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return nil, apperr.Wrap(apperr.KindUsage, err, "invalid JSON: %v", err)
+	}
+	if m == nil {
+		return nil, apperr.New(apperr.KindUsage, "invalid JSON: expected a JSON object, got null")
 	}
 	return m, nil
 }
@@ -410,7 +392,7 @@ func newProjectsConfigCmd(env *Env) *cobra.Command {
 				return err
 			}
 			project := args[0]
-			if setJSON != "" {
+			if cmd.Flags().Changed("set-json") {
 				cfg, err := readJSONFlag(setJSON)
 				if err != nil {
 					return err
@@ -515,6 +497,19 @@ func emitListResult(env *Env, jsonOut, xmlOut bool, tag, listKey string, items [
 				if path, ok := item["path"].(string); ok {
 					env.println(path)
 				}
+			case item["new_id"] != nil || item["old_id"] != nil:
+				oldID, _ := item["old_id"].(string)
+				newID, _ := item["new_id"].(string)
+				comment, _ := item["comment"].(string)
+				if len(oldID) > 7 {
+					oldID = oldID[:7]
+				}
+				if len(newID) > 7 {
+					newID = newID[:7]
+				}
+				env.printf("%s..%s %s\n", oldID, newID, comment)
+			default:
+				env.println(output.JSON(item))
 			}
 		}
 	}
@@ -542,7 +537,12 @@ func newProjectsAccessCmd(env *Env) *cobra.Command {
 				return err
 			}
 			project := args[0]
-			if checkAccount != "" || ref != "" || permission != "" {
+			hasCheck := checkAccount != "" || ref != "" || permission != ""
+			hasSet := cmd.Flags().Changed("set-json")
+			if hasCheck && hasSet {
+				return apperr.New(apperr.KindUsage, "--set-json cannot be combined with --check-account, --ref, or --permission")
+			}
+			if hasCheck {
 				out, err := client.CheckProjectAccess(cmd.Context(), project, checkAccount, ref, permission)
 				if err != nil {
 					return err
@@ -550,7 +550,7 @@ func newProjectsAccessCmd(env *Env) *cobra.Command {
 				emitMapResult(env, jsonOut, xmlOut, "project_access_result", "check", out)
 				return nil
 			}
-			if setJSON != "" {
+			if hasSet {
 				input, err := readJSONFlag(setJSON)
 				if err != nil {
 					return err
@@ -1245,9 +1245,14 @@ func newProjectsCommitsFilesCmd(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			items := make([]map[string]any, 0, len(files))
-			for path, fi := range files {
-				items = append(items, map[string]any{"path": path, "status": fi.Status})
+			paths := make([]string, 0, len(files))
+			for path := range files {
+				paths = append(paths, path)
+			}
+			sort.Strings(paths)
+			items := make([]map[string]any, 0, len(paths))
+			for _, path := range paths {
+				items = append(items, map[string]any{"path": path, "status": files[path].Status})
 			}
 			emitListResult(env, jsonOut, xmlOut, "project_commit_files_result", "files", items)
 			return nil

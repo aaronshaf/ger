@@ -410,7 +410,7 @@ func newConfigSummaryCmd(env *Env) *cobra.Command {
 				return err
 			}
 			return emitAdmin(env, "server_summary_result", jsonOut, xmlOut, map[string]any{"status": "success", "summary": summary}, func() {
-				env.println(summary)
+				env.println(output.JSON(summary))
 			})
 		},
 	}
@@ -837,11 +837,60 @@ func newPluginsCmd(env *Env) *cobra.Command {
 	cmd.Flags().IntVarP(&start, "start", "S", 0, "Skip this many plugins")
 	addAdminOutputFlags(cmd, &jsonOut, &xmlOut, "plugins_result")
 	cmd.AddCommand(
+		newPluginListCmd(env),
 		newPluginStatusCmd(env),
 		newPluginActionCmd(env, "enable", "Enable a plugin"),
 		newPluginActionCmd(env, "disable", "Disable a plugin"),
 		newPluginActionCmd(env, "reload", "Reload a plugin"),
 	)
+	return cmd
+}
+
+func newPluginListCmd(env *Env) *cobra.Command {
+	var (
+		all     bool
+		prefix  string
+		substr  string
+		regex   string
+		limit   int
+		start   int
+		jsonOut bool
+		xmlOut  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List installed Gerrit plugins",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
+				return err
+			}
+			client, _, err := env.client()
+			if err != nil {
+				return err
+			}
+			plugins, err := client.ListPlugins(cmd.Context(), all, prefix, substr, regex, limit, start)
+			if err != nil {
+				return err
+			}
+			return emitAdmin(env, "plugins_result", jsonOut, xmlOut, map[string]any{
+				"status":  "success",
+				"count":   len(plugins),
+				"plugins": plugins,
+			}, func() {
+				for _, p := range plugins {
+					env.printf("%-40s %-12s %s\n", p.ID, p.Version, p.Status)
+				}
+			})
+		},
+	}
+	cmd.Flags().BoolVarP(&all, "all", "a", false, "Include disabled plugins")
+	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "Only plugins whose ID starts with this prefix")
+	cmd.Flags().StringVarP(&substr, "substr", "s", "", "Only plugins whose ID contains this substring")
+	cmd.Flags().StringVarP(&regex, "regex", "r", "", "Only plugins whose ID matches this regex")
+	cmd.Flags().IntVarP(&limit, "limit", "n", 0, "Maximum number of plugins to return")
+	cmd.Flags().IntVarP(&start, "start", "S", 0, "Skip this many plugins")
+	addAdminOutputFlags(cmd, &jsonOut, &xmlOut, "plugins_result")
 	return cmd
 }
 

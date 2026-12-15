@@ -35,13 +35,21 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 
 	// 1. Generic `ger api` escape hatch (GET, PUT, query params, --json, --xml, --raw, --anonymous).
 	t.Run("ger api escape hatch", func(t *testing.T) {
+		rCfgVer := runCLI(t, workDir, "", "config", "version", "--json")
+		rCfgVer.wantCode(t, apperr.ExitOK)
+		cfgVerObj := assertIntegrationJSONObject(t, "config version", rCfgVer.stdout)
+		serverVersion, _ := cfgVerObj["version"].(string)
+		if serverVersion == "" || !strings.Contains(serverVersion, ".") {
+			t.Fatalf("expected non-empty dotted Gerrit server version, got %q", serverVersion)
+		}
+
 		rVer := runCLI(t, workDir, "", "api", "GET", "/config/server/version", "--json")
 		rVer.wantCode(t, apperr.ExitOK)
-		rVer.wantOut(t, `"3.6.8"`)
+		rVer.wantOut(t, serverVersion)
 
 		rAnon := runCLI(t, workDir, "", "api", "/config/server/version", "--anonymous", "--raw")
 		rAnon.wantCode(t, apperr.ExitOK)
-		rAnon.wantOut(t, ")]}'", "3.6.8")
+		rAnon.wantOut(t, ")]}'", serverVersion)
 
 		rXML := runCLI(t, workDir, "", "api", "/accounts/self", "--xml")
 		rXML.wantCode(t, apperr.ExitOK)
@@ -60,31 +68,52 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rAccXML.wantCode(t, apperr.ExitOK)
 		assertIntegrationXML(t, rAccXML.stdout)
 
+		// Grant accessDatabase capability to Administrators on All-Projects so
+		// `config check-consistency` runs live (and simultaneously test `projects access --set-json`).
+		adminGrpData := gerritAdminAPI(t, g, http.MethodGet, "/a/groups/Administrators", "")
+		var adminGrp struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(adminGrpData, &adminGrp); err != nil || adminGrp.ID == "" {
+			t.Fatalf("failed to resolve Administrators group UUID: %v %s", err, string(adminGrpData))
+		}
+		grantAccessJSON := fmt.Sprintf(`{"add":{"GLOBAL_CAPABILITIES":{"permissions":{"accessDatabase":{"rules":{%q:{"action":"ALLOW"}}}}}}}`, adminGrp.ID)
+		runCLI(t, workDir, "", "projects", "access", "All-Projects", "--set-json", grantAccessJSON, "--json").wantCode(t, apperr.ExitOK)
+
 		for _, args := range [][]string{
 			{"config", "version", "--json"},
 			{"config", "info", "--json"},
 			{"config", "info", "--xml"},
 			{"config", "summary", "--json"},
+			{"config", "summary", "--xml"},
 			{"config", "caches", "--json"},
 			{"config", "caches", "get", "projects", "--json"},
 			{"config", "caches", "flush", "projects", "--json"},
 			{"config", "tasks", "--json"},
 			{"config", "top-menus", "--json"},
 			{"config", "capabilities", "--json"},
+			{"config", "check-consistency", "--accounts", "--external-ids", "--json"},
+			{"config", "check-consistency", "--accounts", "--external-ids", "--xml"},
 			{"config", "reload", "--json"},
 			{"plugins", "--all", "--json"},
 			{"plugins", "--all", "--xml"},
+			{"plugins", "list", "--all", "--json"},
 		} {
 			r := runCLI(t, workDir, "", args...)
 			r.wantCode(t, apperr.ExitOK)
 			if args[len(args)-1] == "--xml" {
 				assertIntegrationXML(t, r.stdout)
 			} else {
-				assertIntegrationJSONObject(t, strings.Join(args, " "), r.stdout)
+				obj := assertIntegrationJSONObject(t, strings.Join(args, " "), r.stdout)
+				if len(args) >= 2 && args[0] == "config" && args[1] == "summary" {
+					if _, ok := obj["summary"].(map[string]any); !ok {
+						t.Fatalf("config summary --json expected object summary, got %T: %s", obj["summary"], r.stdout)
+					}
+				}
 			}
 		}
 
-		// Inspect one installed plugin status (Gerrit 3.6.8 bundles core plugins like commit-message-length-validator).
+		// Inspect one installed plugin status (Gerrit bundles core plugins like commit-message-length-validator).
 		rPlugins := runCLI(t, workDir, "", "plugins", "--all", "--json")
 		rPlugins.wantCode(t, apperr.ExitOK)
 		var pResp struct {
@@ -92,10 +121,14 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"plugins"`
 		}
-		if err := json.Unmarshal([]byte(rPlugins.stdout), &pResp); err == nil && len(pResp.Plugins) > 0 {
-			pid := pResp.Plugins[0].ID
-			runCLI(t, workDir, "", "plugins", "status", pid, "--json").wantCode(t, apperr.ExitOK)
+		if err := json.Unmarshal([]byte(rPlugins.stdout), &pResp); err != nil {
+			t.Fatalf("plugins --all --json unmarshal failed: %v\n%s", err, rPlugins.stdout)
 		}
+		if len(pResp.Plugins) == 0 {
+			t.Fatalf("expected at least one bundled plugin, got 0:\n%s", rPlugins.stdout)
+		}
+		pid := pResp.Plugins[0].ID
+		runCLI(t, workDir, "", "plugins", "status", pid, "--json").wantCode(t, apperr.ExitOK)
 	})
 
 	// 3. Projects full API: create, get, description, parent, head, config, children, access,
@@ -110,7 +143,9 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rCreate.wantOut(t, project)
 
 		runCLI(t, workDir, "", "projects", "get", project, "--json").wantCode(t, apperr.ExitOK)
-		runCLI(t, workDir, "", "projects", "get", project, "--xml").wantCode(t, apperr.ExitOK)
+		rProjXML := runCLI(t, workDir, "", "projects", "get", project, "--xml")
+		rProjXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rProjXML.stdout)
 
 		runCLI(t, workDir, "", "projects", "description", project, "Updated description", "--json").wantCode(t, apperr.ExitOK)
 		rDesc := runCLI(t, workDir, "", "projects", "description", project, "--json")
@@ -128,9 +163,13 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		runCLI(t, workDir, "", "projects", "config", project, "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "projects", "children", "All-Projects", "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "projects", "access", project, "--json").wantCode(t, apperr.ExitOK)
+		rProjAccXML := runCLI(t, workDir, "", "projects", "access", project, "--xml")
+		rProjAccXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rProjAccXML.stdout)
 		runCLI(t, workDir, "", "projects", "access", project, "--check-account", "admin", "--ref", "refs/heads/master", "--permission", "read", "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "projects", "gc", project, "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "projects", "index", project, "--json").wantCode(t, apperr.ExitOK)
+		runCLI(t, workDir, "", "projects", "index", project, "--async", "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "projects", "index", project, "--changes", "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "projects", "stats", project, "--json").wantCode(t, apperr.ExitOK)
 
@@ -142,6 +181,11 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rBrGet := runCLI(t, workDir, "", "projects", "branches", "get", project, "release", "--json")
 		rBrGet.wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "projects", "branches", "reflog", project, "release", "--json").wantCode(t, apperr.ExitOK)
+		rReflogHuman := runCLI(t, workDir, "", "projects", "branches", "reflog", project, "release")
+		rReflogHuman.wantCode(t, apperr.ExitOK)
+		if strings.TrimSpace(rReflogHuman.stdout) == "" {
+			t.Fatalf("expected non-empty human reflog output")
+		}
 		runCLI(t, workDir, "", "projects", "branches", "mergeable", project, "master", "--source", "release", "--json").wantCode(t, apperr.ExitOK)
 
 		// Tags CRUD.
@@ -159,7 +203,13 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 			"--input", `{"values":{"-1":"Fails QA"," 0":"No score","+1":"Passes QA"},"function":"NoBlock"}`,
 			"--json",
 		).wantCode(t, apperr.ExitOK)
-		runCLI(t, workDir, "", "projects", "labels", "get", project, "QA-Verified", "--json").wantCode(t, apperr.ExitOK)
+		runCLI(t, workDir, "", "projects", "labels", "set", project, "QA-Verified",
+			"--input", `{"values":{"-1":"Fails QA"," 0":"No score","+1":"Verified by QA"},"function":"NoBlock"}`,
+			"--json",
+		).wantCode(t, apperr.ExitOK)
+		rLabelXML := runCLI(t, workDir, "", "projects", "labels", "get", project, "QA-Verified", "--xml")
+		rLabelXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rLabelXML.stdout)
 		runCLI(t, workDir, "", "projects", "labels", "delete", project, "QA-Verified", "--json").wantCode(t, apperr.ExitOK)
 		// /submit_requirements REST endpoint was introduced in Gerrit 3.8; accept 404 on 3.6.x.
 		rSR := runCLI(t, workDir, "", "projects", "submit-requirements", "list", project, "--inherited", "--json")
@@ -197,6 +247,9 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		runCLI(t, workDir, "", "groups", "remove-subgroups", groupName, subGroupName, "--json").wantCode(t, apperr.ExitOK)
 
 		runCLI(t, workDir, "", "groups", "audit-log", groupName, "--json").wantCode(t, apperr.ExitOK)
+		rAuditXML := runCLI(t, workDir, "", "groups", "audit-log", groupName, "--xml")
+		rAuditXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rAuditXML.stdout)
 		runCLI(t, workDir, "", "groups", "index", groupName, "--json").wantCode(t, apperr.ExitOK)
 
 		renamed := groupName + "-renamed"
@@ -223,6 +276,9 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rSearch.wantOut(t, "Carol Tester")
 
 		runCLI(t, workDir, "", "accounts", "get", newUser, "--detail", "--json").wantCode(t, apperr.ExitOK)
+		rAcctXML := runCLI(t, workDir, "", "accounts", "get", newUser, "--detail", "--xml")
+		rAcctXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rAcctXML.stdout)
 		runCLI(t, workDir, "", "accounts", "name", newUser, "--set", "Carol Updated", "--json").wantCode(t, apperr.ExitOK)
 		rName := runCLI(t, workDir, "", "accounts", "name", newUser, "--json")
 		rName.wantCode(t, apperr.ExitOK)
@@ -310,6 +366,9 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 
 		// Commit message, patchset description, actions, blame, messages, check, index, pure-revert.
 		runCLI(t, workDir, "", "commit-msg", chNum, "--json").wantCode(t, apperr.ExitOK)
+		rCMXML := runCLI(t, workDir, "", "commit-msg", chNum, "--xml")
+		rCMXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rCMXML.stdout)
 		runCLI(t, workDir, "", "description", chNum, "--set", "added greet.go", "--json").wantCode(t, apperr.ExitOK)
 		rDesc := runCLI(t, workDir, "", "description", chNum, "--json")
 		rDesc.wantCode(t, apperr.ExitOK)
@@ -317,7 +376,14 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 
 		runCLI(t, workDir, "", "actions", chNum, "--patchset", "2", "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "blame", chNum, "greet.go", "--json").wantCode(t, apperr.ExitOK)
+		rBlameXML := runCLI(t, workDir, "", "blame", chNum, "greet.go", "--xml")
+		rBlameXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rBlameXML.stdout)
 		runCLI(t, workDir, "", "messages", chNum, "--json").wantCode(t, apperr.ExitOK)
+		rMsgsXML := runCLI(t, workDir, "", "messages", chNum, "--xml")
+		rMsgsXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rMsgsXML.stdout)
+		runCLI(t, workDir, "", "merge-list", chNum, "--links", "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "check", chNum, "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "index", chNum, "--json").wantCode(t, apperr.ExitOK)
 
@@ -355,11 +421,16 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rAsgn.wantOut(t, "Bob Reviewer")
 		runCLI(t, workDir, "", "assignee", chNum, "--delete", "--json").wantCode(t, apperr.ExitOK)
 
-		// Votes list & delete.
+		// Votes list & delete (both bodyless DELETE and POST /delete with --notify).
 		runCLI(t, workDir, "", "vote", chNum, "--code-review", "+1", "--json").wantCode(t, apperr.ExitOK)
 		rVotes := runCLI(t, workDir, "", "votes", chNum, "admin", "--json")
 		rVotes.wantCode(t, apperr.ExitOK)
 		rVotes.wantOut(t, "Code-Review")
+		rVotesXML := runCLI(t, workDir, "", "votes", chNum, "admin", "--xml")
+		rVotesXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rVotesXML.stdout)
+		runCLI(t, workDir, "", "votes", "delete", chNum, "admin", "Code-Review", "--notify", "none", "--json").wantCode(t, apperr.ExitOK)
+		runCLI(t, workDir, "", "vote", chNum, "--code-review", "+1", "--json").wantCode(t, apperr.ExitOK)
 		runCLI(t, workDir, "", "votes", "delete", chNum, "admin", "Code-Review", "--json").wantCode(t, apperr.ExitOK)
 
 		// Revision archive written to file.
@@ -377,6 +448,9 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rIncIn := runCLI(t, workDir, "", "included-in", chNum, "--json")
 		rIncIn.wantCode(t, apperr.ExitOK)
 		rIncIn.wantOut(t, "master")
+		rIncXML := runCLI(t, workDir, "", "included-in", chNum, "--xml")
+		rIncXML.wantCode(t, apperr.ExitOK)
+		assertIntegrationXML(t, rIncXML.stdout)
 
 		// Revert the merged change and verify `ger pure-revert` returns true!
 		rRev := runCLI(t, workDir, "", "revert", chNum, "-m", "pure revert check", "--json")

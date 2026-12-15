@@ -486,7 +486,9 @@ func (c *Client) ListReviewerVotes(ctx context.Context, changeID, reviewer strin
 	return votes, nil
 }
 
-// DeleteVote deletes a reviewer's vote on a label via DELETE /a/changes/{id}/reviewers/{rev}/votes/{label}.
+// DeleteVote deletes a reviewer's vote on a label.
+// When notify is set, uses POST .../votes/{label}/delete with DeleteVoteInput
+// so the JSON payload is never sent on an HTTP DELETE request.
 func (c *Client) DeleteVote(ctx context.Context, changeID, reviewer, label, notify string) error {
 	norm, err := NormalizeChangeIdentifier(changeID)
 	if err != nil {
@@ -500,11 +502,10 @@ func (c *Client) DeleteVote(ctx context.Context, changeID, reviewer, label, noti
 	}
 	path := fmt.Sprintf("/a/changes/%s/reviewers/%s/votes/%s",
 		neturl.PathEscape(norm), neturl.PathEscape(reviewer), neturl.PathEscape(label))
-	var payload any
 	if notify != "" {
-		payload = map[string]string{"notify": notify}
+		return c.doJSON(ctx, http.MethodPost, path+"/delete", map[string]string{"notify": notify}, nil)
 	}
-	return c.doJSON(ctx, http.MethodDelete, path, payload, nil)
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
 }
 
 // ListChangeMessages lists all change messages via GET /a/changes/{id}/messages.
@@ -587,7 +588,7 @@ func (c *Client) GetFileBlame(ctx context.Context, changeID, rev, filePath strin
 }
 
 // GetMergeList retrieves commits merged by a merge commit via GET /a/changes/{id}/revisions/{rev}/mergelist.
-func (c *Client) GetMergeList(ctx context.Context, changeID, rev string, parent int, valid bool) ([]CommitInfo, error) {
+func (c *Client) GetMergeList(ctx context.Context, changeID, rev string, parent int, links bool) ([]CommitInfo, error) {
 	norm, rev, err := normalizeChangeAndRev(changeID, rev)
 	if err != nil {
 		return nil, err
@@ -597,8 +598,8 @@ func (c *Client) GetMergeList(ctx context.Context, changeID, rev string, parent 
 	if parent > 0 {
 		q.Set("parent", fmt.Sprintf("%d", parent))
 	}
-	if valid {
-		q.Set("valid", "true")
+	if links {
+		q.Set("links", "true")
 	}
 	if encoded := q.Encode(); encoded != "" {
 		path += "?" + encoded

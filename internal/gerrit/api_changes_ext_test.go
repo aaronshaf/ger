@@ -242,6 +242,8 @@ func TestChangesExtVotesMessagesBlameMergeListArchiveSubmit(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/a/changes/12345/reviewers/alice/votes/":
 			_, _ = w.Write([]byte(")]}'\n" + `{"Code-Review":2,"Verified":1}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/a/changes/12345/reviewers/alice/votes/Code-Review":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/a/changes/12345/reviewers/alice/votes/Code-Review/delete":
 			var body map[string]string
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
@@ -266,7 +268,7 @@ func TestChangesExtVotesMessagesBlameMergeListArchiveSubmit(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(")]}'\n" + `[{"author":"Alice","id":"abc1234","time":1700000000,"commit":"init","ranges":[{"start":1,"end":10}]}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/a/changes/12345/revisions/current/mergelist":
-			if r.URL.Query().Get("parent") != "2" || r.URL.Query().Get("valid") != "true" {
+			if r.URL.Query().Get("parent") != "2" || r.URL.Query().Get("links") != "true" {
 				t.Fatalf("unexpected mergelist query: %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(")]}'\n" + `[{"commit":"deadbeef","subject":"merge target"}]`))
@@ -295,8 +297,11 @@ func TestChangesExtVotesMessagesBlameMergeListArchiveSubmit(t *testing.T) {
 	if err != nil || votes["Code-Review"] != 2 {
 		t.Fatalf("ListReviewerVotes = %v, %v", votes, err)
 	}
+	if err := c.DeleteVote(ctx, "12345", "alice", "Code-Review", ""); err != nil {
+		t.Fatalf("DeleteVote (DELETE): %v", err)
+	}
 	if err := c.DeleteVote(ctx, "12345", "alice", "Code-Review", "OWNER"); err != nil {
-		t.Fatalf("DeleteVote: %v", err)
+		t.Fatalf("DeleteVote (POST /delete): %v", err)
 	}
 	msgs, err := c.ListChangeMessages(ctx, "12345")
 	if err != nil || len(msgs) != 1 || msgs[0].ID != "m1" {

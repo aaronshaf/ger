@@ -89,8 +89,7 @@ func (c *Client) QueryAccounts(ctx context.Context, q string, limit, start int, 
 
 // GetAccount returns one account.
 func (c *Client) GetAccount(ctx context.Context, id string) (*AccountInfo, error) {
-	out, err := callJSON[AccountInfo](ctx, c, http.MethodGet, accountPath(id, ""), nil)
-	return &out, err
+	return callJSONPtr[AccountInfo](ctx, c, http.MethodGet, accountPath(id, ""), nil)
 }
 
 // GetAccountDetail returns the detailed account view.
@@ -100,8 +99,7 @@ func (c *Client) GetAccountDetail(ctx context.Context, id string) (map[string]an
 
 // CreateAccount creates an account under username.
 func (c *Client) CreateAccount(ctx context.Context, username string, in AccountInput) (*AccountInfo, error) {
-	out, err := callJSON[AccountInfo](ctx, c, http.MethodPut, accountPath(username, ""), in)
-	return &out, err
+	return callJSONPtr[AccountInfo](ctx, c, http.MethodPut, accountPath(username, ""), in)
 }
 
 // GetAccountName returns the full name of an account.
@@ -152,8 +150,7 @@ func (c *Client) ListSSHKeys(ctx context.Context, id string) ([]SSHKeyInfo, erro
 
 // GetSSHKey returns one SSH key by sequence number.
 func (c *Client) GetSSHKey(ctx context.Context, id string, seq int) (*SSHKeyInfo, error) {
-	out, err := callJSON[SSHKeyInfo](ctx, c, http.MethodGet, accountPath(id, fmt.Sprintf("/sshkeys/%d", seq)), nil)
-	return &out, err
+	return callJSONPtr[SSHKeyInfo](ctx, c, http.MethodGet, accountPath(id, fmt.Sprintf("/sshkeys/%d", seq)), nil)
 }
 
 // AddSSHKey uploads a public key as plain text and returns the stored key.
@@ -295,8 +292,7 @@ func (c *Client) IndexAccount(ctx context.Context, id string) error {
 
 // CreateGroup creates a group.
 func (c *Client) CreateGroup(ctx context.Context, name string, in GroupInput) (*GroupInfo, error) {
-	out, err := callJSON[GroupInfo](ctx, c, http.MethodPut, groupPath(name, ""), in)
-	return &out, err
+	return callJSONPtr[GroupInfo](ctx, c, http.MethodPut, groupPath(name, ""), in)
 }
 
 // RenameGroup renames a group and returns the new name.
@@ -320,14 +316,12 @@ func (c *Client) SetGroupDescription(ctx context.Context, id, desc string) (stri
 
 // GetGroupOwner returns the group that owns a group.
 func (c *Client) GetGroupOwner(ctx context.Context, id string) (*GroupInfo, error) {
-	out, err := callJSON[GroupInfo](ctx, c, http.MethodGet, groupPath(id, "/owner"), nil)
-	return &out, err
+	return callJSONPtr[GroupInfo](ctx, c, http.MethodGet, groupPath(id, "/owner"), nil)
 }
 
 // SetGroupOwner sets the owning group and returns it.
 func (c *Client) SetGroupOwner(ctx context.Context, id, owner string) (*GroupInfo, error) {
-	out, err := callJSON[GroupInfo](ctx, c, http.MethodPut, groupPath(id, "/owner"), map[string]string{"owner": owner})
-	return &out, err
+	return callJSONPtr[GroupInfo](ctx, c, http.MethodPut, groupPath(id, "/owner"), map[string]string{"owner": owner})
 }
 
 // GetGroupOptions returns the group options.
@@ -373,6 +367,14 @@ func (c *Client) GetGroupAuditLog(ctx context.Context, id string) ([]map[string]
 // IndexGroup reindexes a group.
 func (c *Client) IndexGroup(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodPost, groupPath(id, "/index"), nil, nil)
+}
+
+func callJSONPtr[T any](ctx context.Context, c *Client, method, path string, in any) (*T, error) {
+	var out T
+	if err := c.doJSON(ctx, method, path, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func decodeBody(raw []byte, out any) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -87,10 +88,13 @@ func acctParseSeq(s string) (int, error) {
 }
 
 // acctReadKey returns key text, or the contents of the file named by "@path".
-func acctReadKey(s string) (string, error) {
+func acctReadKey(env *Env, s string) (string, error) {
 	path, ok := strings.CutPrefix(s, "@")
 	if !ok {
 		return s, nil
+	}
+	if !filepath.IsAbs(path) && env.WorkDir != "" {
+		path = filepath.Join(env.WorkDir, path)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -104,6 +108,9 @@ func acctParseObject(s string) (map[string]any, error) {
 	if err := json.Unmarshal([]byte(s), &m); err != nil {
 		return nil, apperr.Wrap(apperr.KindUsage, err, "Expected a JSON object: %v", err)
 	}
+	if m == nil {
+		return nil, apperr.New(apperr.KindUsage, "Expected a JSON object, got null")
+	}
 	return m, nil
 }
 
@@ -111,6 +118,9 @@ func acctParseWatch(s string) ([]gerrit.ProjectWatchInfo, error) {
 	var items []gerrit.ProjectWatchInfo
 	if err := json.Unmarshal([]byte(s), &items); err != nil {
 		return nil, apperr.Wrap(apperr.KindUsage, err, "Expected a JSON array of watched projects: %v", err)
+	}
+	if items == nil {
+		return nil, apperr.New(apperr.KindUsage, "Expected a JSON array of watched projects, got null")
 	}
 	return items, nil
 }
@@ -239,7 +249,7 @@ func newAccountsCmd(env *Env) *cobra.Command {
 		})
 	sshAdd := acctCmd(env, "accounts_ssh_keys_add", "add <key-or-@file> [id]", "Add an SSH public key", cobra.RangeArgs(1, 2),
 		func(c *cobra.Command, cl *gerrit.Client, a []string) (any, error) {
-			key, err := acctReadKey(a[0])
+			key, err := acctReadKey(env, a[0])
 			if err != nil {
 				return nil, err
 			}
@@ -277,6 +287,9 @@ func newAccountsCmd(env *Env) *cobra.Command {
 	watched := acctCmd(env, "accounts_watched", "watched [id]", "List, set, or delete watched projects", cobra.MaximumNArgs(1),
 		func(c *cobra.Command, cl *gerrit.Client, a []string) (any, error) {
 			id := acctID(a)
+			if c.Flags().Changed("delete-json") && c.Flags().Changed("set-json") {
+				return nil, apperr.New(apperr.KindUsage, "--set-json and --delete-json are mutually exclusive")
+			}
 			if c.Flags().Changed("delete-json") {
 				raw, _ := c.Flags().GetString("delete-json")
 				items, err := acctParseWatch(raw)
@@ -308,18 +321,20 @@ func newAccountsCmd(env *Env) *cobra.Command {
 	starAdd := acctCmd(env, "accounts_stars_add", "add <change-id> [id]", "Star a change", cobra.RangeArgs(1, 2),
 		func(c *cobra.Command, cl *gerrit.Client, a []string) (any, error) {
 			id := acctID(a[1:])
-			if err := cl.StarChange(c.Context(), id, a[0]); err != nil {
+			changeID := gerrit.ExtractChangeNumber(a[0])
+			if err := cl.StarChange(c.Context(), id, changeID); err != nil {
 				return nil, err
 			}
-			return accountAck{Action: "starred", ID: id, Target: a[0]}, nil
+			return accountAck{Action: "starred", ID: id, Target: changeID}, nil
 		})
 	starRemove := acctCmd(env, "accounts_stars_remove", "remove <change-id> [id]", "Remove a star from a change", cobra.RangeArgs(1, 2),
 		func(c *cobra.Command, cl *gerrit.Client, a []string) (any, error) {
 			id := acctID(a[1:])
-			if err := cl.UnstarChange(c.Context(), id, a[0]); err != nil {
+			changeID := gerrit.ExtractChangeNumber(a[0])
+			if err := cl.UnstarChange(c.Context(), id, changeID); err != nil {
 				return nil, err
 			}
-			return accountAck{Action: "unstarred", ID: id, Target: a[0]}, nil
+			return accountAck{Action: "unstarred", ID: id, Target: changeID}, nil
 		})
 	stars.AddCommand(starAdd, starRemove)
 

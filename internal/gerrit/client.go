@@ -361,7 +361,7 @@ func httpStatusError(status int, body []byte, fullURL string) error {
 }
 
 // DoRawAPI sends an arbitrary HTTP request to Gerrit and returns the raw
-// response body (with XSSI prefix untouched when stripXSSI is false).
+// response body (including any XSSI prefix; callers may strip it with StripXSSI).
 // Authenticated requests automatically prefix path with /a/ if not already present.
 func (c *Client) DoRawAPI(ctx context.Context, method, path, contentType string, body []byte, authenticated bool) ([]byte, error) {
 	method = strings.ToUpper(strings.TrimSpace(method))
@@ -370,6 +370,15 @@ func (c *Client) DoRawAPI(ctx context.Context, method, path, contentType string,
 	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
+	}
+	pathOnly := path
+	if idx := strings.IndexAny(pathOnly, "?#"); idx >= 0 {
+		pathOnly = pathOnly[:idx]
+	}
+	for _, seg := range strings.Split(pathOnly, "/") {
+		if seg == ".." {
+			return nil, apperr.New(apperr.KindUsage, "API path must not contain '..' traversal segments: %q", path)
+		}
 	}
 	if authenticated && !strings.HasPrefix(path, "/a/") && path != "/a" {
 		path = "/a" + path

@@ -158,7 +158,7 @@ func adminCases() []adminCase {
 		{"access", []string{"--project", "p1"}, "GET /a/access/", accessBody, "Registered Users"},
 		{"config info", nil, "GET /a/config/server/info", `{"gerrit":{"all_projects_name":"All-Projects"}}`, "All-Projects"},
 		{"config version", nil, "GET /a/config/server/version", ")]}'\n\"3.10.0\"", "3.10.0"},
-		{"config summary", []string{"--jvm", "--gc"}, "GET /a/config/server/summary", "Uptime: 1h\nBuilds: 2", "Uptime: 1h"},
+		{"config summary", []string{"--jvm", "--gc"}, "GET /a/config/server/summary", `{"task_summary":{"total":1}}`, "task_summary"},
 		{"config caches", nil, "GET /a/config/server/caches/", `{"accounts":{"name":"accounts","type":"MEM"}}`, "accounts"},
 		{"config caches get", []string{"accounts"}, "GET /a/config/server/caches/accounts", `{"name":"accounts","type":"MEM","entries":{"mem":{"hit":1}}}`, "accounts"},
 		{"config caches flush", []string{"accounts"}, "POST /a/config/server/caches/accounts/flush", "", "Flushed cache accounts"},
@@ -172,6 +172,7 @@ func adminCases() []adminCase {
 		{"config reload", nil, "POST /a/config/server/reload", "", "Reloaded server configuration"},
 		{"config index-changes", []string{"1"}, "POST /a/config/server/index.changes", "", "Reindexed 1 change"},
 		{"plugins", nil, "GET /a/plugins/", `{"p1":{"version":"1.0","status":"ENABLED"}}`, "p1"},
+		{"plugins list", nil, "GET /a/plugins/", `{"p1":{"version":"1.0","status":"ENABLED"}}`, "p1"},
 		{"plugins status", []string{"p1"}, "GET /a/plugins/p1/gerrit~status", `{"id":"p1","status":"ENABLED"}`, "ENABLED"},
 		{"plugins enable", []string{"p1"}, "POST /a/plugins/p1/gerrit~enable", `{"id":"p1","status":"ENABLED"}`, "Enabled plugin p1"},
 		{"plugins disable", []string{"p1"}, "POST /a/plugins/p1/gerrit~disable", `{"id":"p1","status":"DISABLED"}`, "Disabled plugin p1"},
@@ -310,7 +311,7 @@ func TestAccessXMLUsesEntryForRefNames(t *testing.T) {
 }
 
 func TestConfigSummaryPassesFlags(t *testing.T) {
-	m := startAdminMock(t, map[string]adminRoute{"GET /a/config/server/summary": {body: "x"}}, false)
+	m := startAdminMock(t, map[string]adminRoute{"GET /a/config/server/summary": {body: "{}"}}, false)
 	res := runAdmin(t, nil, t.TempDir(), "config", "summary", "--jvm", "--gc")
 	res.wantCode(t, 0)
 	if got := m.last(t).uri; got != "/a/config/server/summary?gc=true&jvm=true" {
@@ -319,11 +320,11 @@ func TestConfigSummaryPassesFlags(t *testing.T) {
 }
 
 func TestConfigSummaryXMLUsesCDATAForMultiline(t *testing.T) {
-	startAdminMock(t, map[string]adminRoute{"GET /a/config/server/summary": {body: "line one\nline two"}}, false)
+	startAdminMock(t, map[string]adminRoute{"GET /a/config/server/summary": {body: `{"note":"line one\nline two"}`}}, false)
 	res := runAdmin(t, nil, t.TempDir(), "config", "summary", "--xml")
 	res.wantCode(t, 0)
 	wellFormedXML(t, res.stdout)
-	res.wantOut(t, "<summary><![CDATA[line one\nline two]]></summary>")
+	res.wantOut(t, "<note><![CDATA[line one\nline two]]></note>")
 }
 
 func TestConfigCachesListEmptyIsArray(t *testing.T) {
@@ -361,7 +362,7 @@ func TestConfigCheckConsistencyNoProblems(t *testing.T) {
 	res := runAdmin(t, nil, t.TempDir(), "config", "check-consistency", "--changes", "--external-ids")
 	res.wantCode(t, 0)
 	res.wantOut(t, "No consistency problems found")
-	if !strings.Contains(m.last(t).body, `"check_changes":true`) || !strings.Contains(m.last(t).body, `"check_account_external_ids":true`) {
+	if !strings.Contains(m.last(t).body, `"check_changes":{}`) || !strings.Contains(m.last(t).body, `"check_account_external_ids":{}`) {
 		t.Errorf("body = %s", m.last(t).body)
 	}
 

@@ -2,6 +2,7 @@ package gerrit
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,7 +65,7 @@ func adminCases() []adminCase {
 			call: func(c *Client) error { _, err := c.ListAccessRights(ctx, []string{"p1", "p2"}); return err }},
 		{name: "GetServerInfo", method: "GET", uri: "/a/config/server/info", resp: "{}",
 			call: func(c *Client) error { _, err := c.GetServerInfo(ctx); return err }},
-		{name: "GetServerSummary", method: "GET", uri: "/a/config/server/summary?gc=true&jvm=true", resp: "Uptime: 1h",
+		{name: "GetServerSummary", method: "GET", uri: "/a/config/server/summary?gc=true&jvm=true", resp: `{"task_summary":{"total":1}}`,
 			call: func(c *Client) error { _, err := c.GetServerSummary(ctx, true, true); return err }},
 		{name: "ListCaches", method: "GET", uri: "/a/config/server/caches/", resp: "{}",
 			call: func(c *Client) error { _, err := c.ListCaches(ctx); return err }},
@@ -85,9 +86,9 @@ func adminCases() []adminCase {
 		{name: "ListCapabilities", method: "GET", uri: "/a/config/server/capabilities", resp: "{}",
 			call: func(c *Client) error { _, err := c.ListCapabilities(ctx); return err }},
 		{name: "CheckServerConsistency", method: "POST", uri: "/a/config/server/check.consistency",
-			body: `{"check_accounts":true,"fix":true}`, resp: "{}",
+			body: `{"check_accounts":{},"check_changes":{"fix":true}}`, resp: "{}",
 			call: func(c *Client) error {
-				_, err := c.CheckServerConsistency(ctx, ConsistencyCheckInput{CheckAccounts: true, Fix: true})
+				_, err := c.CheckServerConsistency(ctx, ConsistencyCheckInput{CheckAccounts: true, CheckChanges: true, Fix: true})
 				return err
 			}},
 		{name: "ReloadServerConfig", method: "POST", uri: "/a/config/server/reload",
@@ -210,24 +211,31 @@ func TestGetServerInfoReturnsObject(t *testing.T) {
 	}
 }
 
-func TestGetServerSummaryTrimsXSSIAndWhitespace(t *testing.T) {
-	c, _ := newAdminClient(t, http.StatusOK, ")]}'\n  Uptime: 1 hour\n")
+func TestGetServerSummaryTrimsXSSIAndDecodesJSON(t *testing.T) {
+	c, _ := newAdminClient(t, http.StatusOK, ")]}'\n{\"task_summary\":{\"total\":1}}\n")
 	got, err := c.GetServerSummary(context.Background(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "Uptime: 1 hour" {
-		t.Errorf("summary = %q", got)
+	if _, ok := got["task_summary"]; !ok {
+		t.Errorf("summary = %#v", got)
 	}
 }
 
 func TestGetServerSummaryOmitsFlagsWhenFalse(t *testing.T) {
-	c, fs := newAdminClient(t, http.StatusOK, "x")
+	c, fs := newAdminClient(t, http.StatusOK, `{}`)
 	if _, err := c.GetServerSummary(context.Background(), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := fs.last(t).URI; got != "/a/config/server/summary" {
 		t.Errorf("URI = %s", got)
+	}
+}
+
+func TestDoRawAPIRejectsPathTraversal(t *testing.T) {
+	c, _ := newAdminClient(t, http.StatusOK, `{}`)
+	if _, err := c.DoRawAPI(context.Background(), http.MethodGet, "/../../other-service", "", nil, true); err == nil {
+		t.Fatal("expected path traversal rejection")
 	}
 }
 
@@ -303,14 +311,34 @@ func TestListCapabilitiesReturnsDecodedValue(t *testing.T) {
 	}
 }
 
-func TestCheckServerConsistencyDecodesProblems(t *testing.T) {
-	c, _ := newAdminClient(t, http.StatusOK, `{"problems":[{"status":"ERROR","message":"bad account"}]}`)
-	got, err := c.CheckServerConsistency(context.Background(), ConsistencyCheckInput{CheckAccounts: true})
+func TestCheckServerConsistencyDecodesNestedProblems(t *testing.T) {
+	body := `{"check_accounts_result":{"problems":[{"status":"ERROR","message":"bad account"}]},"check_account_external_ids_result":{"problems":[{"status":"WARNING","message":"dup extid"}]},"check_changes_result":{"problems":[{"status":"FIXED","message":"repaired change"}]}}`
+	c, fs := newAdminClient(t, http.StatusOK, body)
+	got, err := c.CheckServerConsistency(context.Background(), ConsistencyCheckInput{
+		CheckAccounts:           true,
+		CheckAccountExternalIDs: true,
+		CheckChanges:            true,
+		Fix:                     true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Problems) != 1 || got.Problems[0].Status != "ERROR" || got.Problems[0].Message != "bad account" {
+	if len(got.Problems) != 3 || got.Problems[0].Message != "bad account" || got.Problems[1].Message != "dup extid" || got.Problems[2].Message != "repaired change" {
 		t.Errorf("problems = %+v", got.Problems)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(fs.last(t).Body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sent["check_accounts"].(map[string]any); !ok {
+		t.Errorf("check_accounts should be JSON object, got %#v", sent["check_accounts"])
+	}
+	if _, ok := sent["check_account_external_ids"].(map[string]any); !ok {
+		t.Errorf("check_account_external_ids should be JSON object, got %#v", sent["check_account_external_ids"])
+	}
+	cc, ok := sent["check_changes"].(map[string]any)
+	if !ok || cc["fix"] != true {
+		t.Errorf("check_changes should be object with fix:true, got %#v", sent["check_changes"])
 	}
 }
 

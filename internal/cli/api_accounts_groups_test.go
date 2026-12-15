@@ -308,3 +308,49 @@ func TestAccountsCommandFailsWithoutConfig(t *testing.T) {
 		t.Fatal("want error without config")
 	}
 }
+
+func TestAccountsReviewFixGuards(t *testing.T) {
+	t.Run("watched rejects set-json and delete-json together", func(t *testing.T) {
+		startAcctFake(t, acctOK)
+		_, err := acctRun(t, "accounts", "watched", "--set-json", `[{"project":"p"}]`, "--delete-json", `[{"project":"p"}]`)
+		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("got err=%v, want mutually exclusive", err)
+		}
+	})
+	t.Run("null JSON payloads are rejected", func(t *testing.T) {
+		startAcctFake(t, acctOK)
+		if _, err := acctRun(t, "accounts", "prefs", "--set-json", "null"); err == nil {
+			t.Fatal("expected error for null prefs JSON")
+		}
+		if _, err := acctRun(t, "accounts", "watched", "--set-json", "null"); err == nil {
+			t.Fatal("expected error for null watched JSON")
+		}
+	})
+	t.Run("stars normalizes full change URL", func(t *testing.T) {
+		f := startAcctFake(t, acctOK)
+		if _, err := acctRun(t, "accounts", "stars", "add", "https://gerrit.example.com/c/my-proj/+/54321"); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.last(t).uri; got != "/a/accounts/self/starred.changes/54321" {
+			t.Fatalf("uri = %q, want /a/accounts/self/starred.changes/54321", got)
+		}
+	})
+	t.Run("ssh-keys add resolves @relative against WorkDir", func(t *testing.T) {
+		f := startAcctFake(t, acctOK)
+		wd := t.TempDir()
+		if err := os.WriteFile(filepath.Join(wd, "rel.pub"), []byte("ssh-ed25519 WORKDIR\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		env := &Env{Stdout: &out, Stderr: &errb, WorkDir: wd}
+		root := &cobra.Command{Use: "ger", SilenceUsage: true, SilenceErrors: true}
+		root.AddCommand(newAccountsCmd(env))
+		root.SetArgs([]string{"accounts", "ssh-keys", "add", "@rel.pub"})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.last(t).body; got != "ssh-ed25519 WORKDIR" {
+			t.Fatalf("body = %q, want ssh-ed25519 WORKDIR", got)
+		}
+	})
+}

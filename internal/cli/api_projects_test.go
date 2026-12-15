@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -263,11 +265,10 @@ func TestProjectsCLIHelpers(t *testing.T) {
 	}
 	writeJSONArrayXML(env, "  ", "list", []map[string]any{})
 	writeJSONArrayXML(env, "  ", "list", []map[string]any{{"k": "v", "n": float64(1), "b": true, "arr": []any{map[string]any{"x": "y"}}}})
-	writeMapXML(env, "    ", map[string]any{"name": "demo", "count": float64(2), "ok": false})
+	writeMapXML(env, "    ", map[string]any{"name": "demo", "refs/heads/*": map[string]any{"+1": "ok", " 0": "none", "a&b": "amp"}})
 	if buf.Len() == 0 {
 		t.Fatal("expected xml helper output")
 	}
-	_ = fmtAny(map[string]string{"a": "b"})
 	_ = projectInfoMaps([]gerrit.ProjectInfo{{ID: "1", Name: "n", Parent: "p", State: "ACTIVE", Description: "d"}})
 	_ = branchMaps([]gerrit.BranchInfo{{Ref: "r", Revision: "v", CanDelete: true}})
 	_ = tagMaps([]gerrit.TagInfo{{Ref: "r", Revision: "v", Message: "m"}})
@@ -467,13 +468,32 @@ func TestProjectsAdminCoverageGaps(t *testing.T) {
 		}
 	}
 
-	env := &Env{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+	var outBuf bytes.Buffer
+	env := &Env{Stdout: &outBuf, Stderr: &bytes.Buffer{}}
 	projectsSuccessJSON(env, nil)
-	_ = fmtAny(make(chan int))
-	writeMapXML(env, "  ", map[string]any{"nil": nil, "complex": map[string]any{"a": "b"}})
+	outBuf.Reset()
+	writeMapXML(env, "  ", map[string]any{"nil": nil, "complex": map[string]any{"a": "b"}, "refs/heads/*": "star", "+1": "ok", " 0": "none", "a&b": "amp"})
+	if dec := xml.NewDecoder(strings.NewReader("<root>\n" + outBuf.String() + "</root>")); dec != nil {
+		for {
+			if _, err := dec.Token(); err == io.EOF {
+				break
+			} else if err != nil {
+				t.Fatalf("writeMapXML emitted invalid XML: %v\n%s", err, outBuf.String())
+			}
+		}
+	}
+	if _, err := readJSONFlag("null"); err == nil {
+		t.Fatal("expected readJSONFlag to reject null")
+	}
+	if r := run("config", "demo", "--set-json", ""); r.code == 0 {
+		t.Fatal("expected empty --set-json error")
+	}
+	if r := run("access", "demo", "--set-json", `{}`, "--check-account", "admin"); r.code == 0 {
+		t.Fatal("expected --set-json + --check-account conflict")
+	}
 	emitMapResult(env, false, true, "t", "data", nil)
 	emitMapResult(env, false, false, "t", "data", map[string]any{"k": "v"})
-	emitListResult(env, false, false, "t", "items", []map[string]any{{"ref": "r"}})
+	emitListResult(env, false, false, "t", "items", []map[string]any{{"ref": "r"}, {"old_id": "1111111111", "new_id": "2222222222", "comment": "push"}, {"other": "val"}})
 
 	home := t.TempDir()
 	cfgDir := filepath.Join(home, ".ger")
