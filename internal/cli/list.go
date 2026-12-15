@@ -123,6 +123,8 @@ func runList(cmd *cobra.Command, env *Env, opts listOpts) error {
 	user := cfg.Username
 	var query string
 	switch {
+	case opts.attention && opts.reviewer:
+		query = fmt.Sprintf("(reviewer:%s OR cc:%s) -owner:%s attention:%s status:%s", user, user, user, user, status)
 	case opts.attention:
 		query = fmt.Sprintf("attention:%s status:%s", user, status)
 	case opts.reviewer:

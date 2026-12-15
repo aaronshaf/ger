@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.1.0
+
+### New commands
+
+- `ger review [change-id]`: Atomic combined review posting votes (`--code-review`, `--verified`, `--label`), message (`-m` or stdin), `--batch` comments/replies, `--ready`/`--wip`, `--notify`, and `--tag` in one Gerrit POST (coalescing current-patchset batch comments with votes).
+- `ger attention [change-id]` (`add` / `remove`): Inspect and manage a change's Gerrit attention set.
+- `ger revisions [change-id]`: List all patchsets on a change with kind, commit SHA, uploader, timestamp, ref, and description.
+- `ger related [change-id]`: Inspect the relation chain (with `[OUTDATED]` patchset warnings) and `submitted_together` stack.
+- `ger hashtags [change-id]`: List, add (`--add`), and remove (`--remove`) hashtags on a change.
+- `ger doctor`: Non-destructive diagnostic health check covering config permissions, Gerrit auth, server version, git repo/remote, `commit-msg` hook, and `HEAD` `Change-Id`.
+
+### Improvements & fixes
+
+- **Rich `ger show` via `/detail`:** Eliminates redundant `/messages` and `/changes/` round-trips; adds `--no-diff` and `--patchset <n>`; displays patchset counts, WIP/private/submittable status, unresolved comment count, hashtags, labels with votes, submit requirements, attention set, and XML `<diff_context>`.
+- **Accurate `ger submit` blockers:** Reads Gerrit's `submit_requirements` (with fallback to legacy label checks) so custom submit requirements (e.g. `QA-Review`, `Lint-Review`) are reported accurately.
+- **Full inter-patchset diffs:** `ger diff --base <ps>` now works across all changed files (not just with `--file`), `ConvertToUnifiedDiff` emits proper `@@` hunk headers with 3-line context, and `ger files` adds `--patchset` and `--base`.
+- **Threaded `ger comments`:** Visually groups replies under their root comment (`↳`), fixes false `[UNRESOLVED]` tags on already-resolved thread roots, extracts diff context for range-only comments, and adds `--robot` to include robot/CI comments.
+- **List triage upgrades:** `ger list`/`mine`/`incoming`/`team` pass `--limit` server-side (`n=`), add `--attention` and `--no-wip`, render inline `[WIP]`/`★`/`💬N` badges, and expose rich metadata in JSON/XML.
+- **Rich `ger reviewers`:** Displays non-zero label approvals in pretty output and includes approvals in JSON/XML.
+- **Bug fixes:** `LabelInfo.Score()` uses actual vote values from `All` (so `Verified+1` reports `+1` instead of `+2`); rune-safe truncation across comment, git, and analytics formatters.
+
 ## 1.0.0
 
 Full rewrite of `ger` in Go as a single static binary (`go install github.com/aaronshaf/ger/cmd/ger@latest`).

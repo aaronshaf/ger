@@ -587,10 +587,14 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 		switch r.Method {
 		case http.MethodGet:
 			att := s.AttentionSet[numKey]
-			if att == nil {
-				att = map[string]gerrit.AttentionSetEntry{}
+			list := make([]gerrit.AttentionSetEntry, 0, len(att))
+			for _, v := range att {
+				list = append(list, v)
 			}
-			s.writeGerritJSON(w, att)
+			sort.Slice(list, func(i, j int) bool {
+				return list[i].Account.AccountID < list[j].Account.AccountID
+			})
+			s.writeGerritJSON(w, list)
 			return
 		case http.MethodPost:
 			var in gerrit.AttentionInput

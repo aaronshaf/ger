@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -30,6 +31,9 @@ func newAttentionCmd(env *Env) *cobra.Command {
 			}
 			changeID, err := env.resolveChangeID(cmd.Context(), arg)
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return err
+				}
 				return apperr.New(apperr.KindUsage, "Change ID is required. Use an argument or run from a branch with an active change.")
 			}
 			client, _, err := env.client()
@@ -231,6 +235,9 @@ func runAttentionAddRemove(cmd *cobra.Command, env *Env, user, changeFlag, reaso
 	}
 	changeID, err := env.resolveChangeID(cmd.Context(), changeFlag)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
 		return apperr.New(apperr.KindUsage, "Change ID is required. Use -c <change-id> or run from a branch with an active change.")
 	}
 	notify, err := parseNotifyLevel(notifyRaw)
@@ -344,6 +351,9 @@ func newHashtagsCmd(env *Env) *cobra.Command {
 			}
 			changeID, err := env.resolveChangeID(cmd.Context(), arg)
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return err
+				}
 				return apperr.New(apperr.KindUsage, "Change ID is required. Use an argument or run from a branch with an active change.")
 			}
 			client, _, err := env.client()
@@ -375,6 +385,9 @@ func newHashtagsCmd(env *Env) *cobra.Command {
 }
 
 func renderHashtagsResult(env *Env, changeID string, tags []string, jsonOut, xmlOut bool) error {
+	if tags == nil {
+		tags = []string{}
+	}
 	switch {
 	case jsonOut:
 		env.println(output.JSON(map[string]any{

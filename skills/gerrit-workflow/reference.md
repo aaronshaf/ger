@@ -35,33 +35,37 @@ Most commands support:
 
 - `ger setup` (alias: `ger init`) — Interactive setup writing `~/.ger/config.json` (mode `0600`). Also supports `GERRIT_HOST`, `GERRIT_USERNAME`, `GERRIT_PASSWORD` env vars.
 - `ger status [--json|--xml]` — Verify Gerrit credentials and connectivity.
+- `ger doctor [--json|--xml]` — Run non-destructive diagnostics (config permissions, auth, server version, git repo/remote, commit-msg hook, HEAD Change-Id).
 
 ## Viewing Changes & Comments
 
-- `ger show [change-id] [--json|--xml]` — Show metadata, diff, cross-patchset comments, and review messages. Auto-detects `HEAD` Change-Id when omitted.
-- `ger diff [change-id] [--file <path>] [--files-only] [--format unified|json|files] [--patchset <n>] [--base <ps>] [--json|--xml]` — Show change or file diff.
-- `ger comments [change-id] [--unresolved] [--patchset <n>] [--current] [--json|--xml]` — Show comments across all patchsets by default with `patch_set`, raw Gerrit paths (`/COMMIT_MSG`, `/PATCHSET_LEVEL`), and diff context. `--unresolved` walks `in_reply_to` chains across patchsets so a thread is unresolved iff the latest comment in that chain has `unresolved: true`.
-- `ger files [change-id] [--json|--xml]` — List changed files (excluding magic Gerrit paths).
-- `ger reviewers [change-id] [--json|--xml]` — List reviewers on a change.
+- `ger show [change-id] [--no-diff] [--patchset <n>] [--json|--xml]` — Show metadata (labels, submit requirements, attention set, hashtags, patchsets), diff, cross-patchset comments, and review messages via `/detail`. Auto-detects `HEAD` Change-Id when omitted.
+- `ger diff [change-id] [--file <path>] [--files-only] [--format unified|json|files] [--patchset <n>] [--base <ps>] [--json|--xml]` — Show change, file, or multi-file inter-patchset diff (`--base`).
+- `ger revisions [change-id] [--json|--xml]` — List all patchsets on a change.
+- `ger related [change-id] [--patchset <n>] [--json|--xml]` — Show relation chain (with `[OUTDATED]` patchset warnings) and `submitted_together` stack.
+- `ger comments [change-id] [--unresolved] [--patchset <n>] [--current] [--robot] [--json|--xml]` — Show threaded comments across all patchsets by default with `patch_set`, raw Gerrit paths (`/COMMIT_MSG`, `/PATCHSET_LEVEL`), and diff context. `--unresolved` walks `in_reply_to` chains across patchsets so a thread is unresolved iff the latest comment in that chain has `unresolved: true`.
+- `ger files [change-id] [--patchset <n>] [--base <ps>] [--json|--xml]` — List changed files (excluding magic Gerrit paths).
+- `ger reviewers [change-id] [--json|--xml]` — List reviewers and label approvals on a change.
 
-## Posting Comments & Votes
+## Posting Comments, Reviews & Votes
 
 - `ger comment [change-id] [-m <msg>] [--file <path>] [--line <n>] [--side PARENT|REVISION] [--reply-to <comment-id>] [--unresolved] [--batch] [--json|--xml]`
   - Overall comment: `-m "text"` or pipe stdin.
   - Inline comment: `--file <path> --line <n> -m "text" [--unresolved]`.
   - Smart reply: `--reply-to <comment-id> -m "Done"` looks up `<comment-id>` across all patchsets without requiring `--file`/`--line`, preserves `/COMMIT_MSG` and `/PATCHSET_LEVEL`, inherits `line`/`range`/`side`, defaults `unresolved: false`, and posts to `/revisions/<parent.patch_set>/review`.
   - Batch mode (`--batch`): reads JSON array `[...]` or `{"message": "...", "comments": [...]}` from stdin. Supports `in_reply_to` entries (auto-resolving coordinates and defaulting `unresolved: false`), pre-flight validates all IDs before any POST, and groups POSTs by target `patch_set`.
+- `ger review [change-id] [-m <msg>] [--code-review <n>] [--verified <n>] [--label <name>=<val> | --label <name> <val>] [--batch] [--notify none|owner|owner_reviewers|all] [--ready|--wip] [--tag <tag>] [--json|--xml]` — Post an atomic review combining votes, message, state, and batch comments.
 - `ger vote [change-id] [--code-review <n>] [--verified <n>] [--label <name>=<val> | --label <name> <val>] [-m <msg>] [--json|--xml]` — Cast label votes.
 
 ## Listing & Searching
 
-- `ger list [--status open|merged|abandoned] [-n <limit>] [--detailed] [--reviewer] [--json|--xml]`
-- `ger mine [--status ...] [-n <limit>] [--detailed] [--json|--xml]`
-- `ger incoming [--status ...] [-n <limit>] [--detailed] [--all-verified] [-f <query>] [--json|--xml]`
-- `ger team [--status ...] [-n <limit>] [--detailed] [--all-verified] [-f <query>] [--json|--xml]`
+- `ger list [--status open|merged|abandoned] [-n <limit>] [--detailed] [--reviewer] [--attention] [--no-wip] [--json|--xml]`
+- `ger mine [--status ...] [-n <limit>] [--detailed] [--attention] [--no-wip] [--json|--xml]`
+- `ger incoming [--status ...] [-n <limit>] [--detailed] [--attention] [--no-wip] [-f <query>] [--json|--xml]`
+- `ger team [--status ...] [-n <limit>] [--detailed] [--attention] [--no-wip] [-f <query>] [--json|--xml]`
 - `ger search [query] [-n <limit>] [--json|--xml]`
 
-## Change Lifecycle
+## Change Lifecycle, Attention Set & Hashtags
 
 - `ger abandon [change-id] [-m <msg>] [--json|--xml]`
 - `ger restore [change-id] [-m <msg>] [--json|--xml]`
@@ -70,6 +74,10 @@ Most commands support:
 - `ger rebase [change-id] [--base <ref>] [--allow-conflicts] [--json|--xml]`
 - `ger submit [change-id] [--json|--xml]`
 - `ger topic [change-id] [topic] [--delete] [--json|--xml]`
+- `ger hashtags [change-id] [--add <tag>...] [--remove <tag>...] [--json|--xml]`
+- `ger attention [change-id] [--json|--xml]`
+- `ger attention add <user> [-c <change-id>] [-m <reason>] [--notify ...] [--json|--xml]`
+- `ger attention remove <user> [-c <change-id>] [-m <reason>] [--notify ...] [--json|--xml]`
 
 ## CI & Build Helpers
 

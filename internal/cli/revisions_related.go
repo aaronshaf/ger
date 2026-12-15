@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"sync"
@@ -44,25 +45,31 @@ func newRevisionsCmd(env *Env) *cobra.Command {
 			Description string `json:"description" xml:"description"`
 			Current     bool   `json:"current" xml:"current"`
 		}
-		revs := make([]*gerrit.RevisionInfo, 0, len(ch.Revisions))
-		for _, r := range ch.Revisions {
+		type revEntry struct {
+			sha string
+			rev *gerrit.RevisionInfo
+		}
+		revs := make([]revEntry, 0, len(ch.Revisions))
+		for sha, r := range ch.Revisions {
 			if r != nil {
-				revs = append(revs, r)
+				revs = append(revs, revEntry{sha: sha, rev: r})
 			}
 		}
-		sort.Slice(revs, func(i, j int) bool { return revs[i].Number < revs[j].Number })
+		sort.Slice(revs, func(i, j int) bool { return revs[i].rev.Number < revs[j].rev.Number })
 		rows := make([]row, 0, len(revs))
 		current := ch.CurrentPatchSetNumber()
-		for _, r := range revs {
-			commit := ""
-			if r.Commit != nil {
+		for _, item := range revs {
+			r := item.rev
+			commit := item.sha
+			if r.Commit != nil && r.Commit.Commit != "" {
 				commit = r.Commit.Commit
 			}
 			uploader := "Unknown"
 			if r.Uploader != nil {
 				uploader = r.Uploader.Label()
 			}
-			rows = append(rows, row{r.Number, commit, r.Kind, uploader, output.FormatDate(r.Created), r.Ref, r.Description, commit != "" && commit == ch.CurrentRevision})
+			isCurrent := (item.sha != "" && item.sha == ch.CurrentRevision) || (commit != "" && commit == ch.CurrentRevision)
+			rows = append(rows, row{r.Number, commit, r.Kind, uploader, r.Created, r.Ref, r.Description, isCurrent})
 		}
 		switch {
 		case jsonOut:
@@ -80,10 +87,10 @@ func newRevisionsCmd(env *Env) *cobra.Command {
 				env.printf("      <number>%d</number>\n", r.Number)
 				env.printf("      <commit>%s</commit>\n", output.EscapeXML(r.Commit))
 				env.printf("      <kind>%s</kind>\n", output.EscapeXML(r.Kind))
-				env.printf("      <uploader>%s</uploader>\n", output.EscapeXML(r.Uploader))
+				env.printf("      <uploader>%s</uploader>\n", output.CDATA(r.Uploader))
 				env.printf("      <created>%s</created>\n", output.EscapeXML(r.Created))
 				env.printf("      <ref>%s</ref>\n", output.EscapeXML(r.Ref))
-				env.printf("      <description>%s</description>\n", output.EscapeXML(r.Description))
+				env.printf("      <description>%s</description>\n", output.CDATA(r.Description))
 				env.printf("      <current>%t</current>\n", r.Current)
 				env.println("    </revision>")
 			}
@@ -96,13 +103,14 @@ func newRevisionsCmd(env *Env) *cobra.Command {
 				if len(sha) > 7 {
 					sha = sha[:7]
 				}
+				ps := fmt.Sprintf("PS%d", r.Number)
 				badge := ""
 				if r.Current {
 					badge = " * (current)"
 				}
-				env.printf("PS%d%s  %-16s %-7s %-18s %-20s %s\n", r.Number, badge, r.Kind, sha, r.Uploader, r.Created, r.Ref)
+				env.printf("%-5s %-16s %-7s %-20s %-14s %s%s\n", ps, r.Kind, sha, r.Uploader, output.FormatDate(r.Created), r.Ref, badge)
 				if r.Description != "" {
-					env.printf("  %s\n", r.Description)
+					env.printf("      %s\n", r.Description)
 				}
 			}
 		}

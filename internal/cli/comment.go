@@ -204,8 +204,8 @@ Examples:
 			review := gerrit.ReviewInput{Message: msg}
 			if err := client.PostReview(cmd.Context(), changeID, review); err != nil {
 				preview := msg
-				if len(preview) > 50 {
-					preview = preview[:50] + "..."
+				if runes := []rune(preview); len(runes) > 50 {
+					preview = string(runes[:50]) + "..."
 				}
 				return apperr.WrapPreserve(
 					apperr.KindNetwork,

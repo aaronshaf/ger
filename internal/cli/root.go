@@ -179,7 +179,7 @@ func normalizeVoteArgs(args []string) []string {
 		subIdx = i
 		break
 	}
-	if subIdx == -1 || args[subIdx] != "vote" {
+	if subIdx == -1 || (args[subIdx] != "vote" && args[subIdx] != "review") {
 		return args
 	}
 
@@ -291,9 +291,10 @@ OUTPUT FORMATS
 
 AUTO-DETECTION
   Commands that auto-detect from HEAD's Change-Id footer when change-id is omitted:
-    show, diff, comments, comment, vote, build-status, topic, rebase,
-    extract-url, retrigger, files, reviewers, add-reviewer, remove-reviewer,
-    abandon, restore, set-ready, set-wip, submit, open, failures`,
+    show, diff, revisions, related, comments, comment, review, vote,
+    build-status, topic, hashtags, attention, rebase, extract-url, retrigger,
+    files, reviewers, add-reviewer, remove-reviewer, abandon, restore,
+    set-ready, set-wip, submit, open, failures`,
 	}
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
@@ -304,10 +305,14 @@ AUTO-DETECTION
 		newSetupCmd(env),
 		newInitCmd(env),
 		newStatusCmd(env),
+		newDoctorCmd(env),
 		newShowCmd(env),
 		newDiffCmd(env),
+		newRevisionsCmd(env),
+		newRelatedCmd(env),
 		newCommentsCmd(env),
 		newCommentCmd(env),
+		newReviewCmd(env),
 		newListCmd(env),
 		newMineCmd(env),
 		newIncomingCmd(env),
@@ -320,6 +325,8 @@ AUTO-DETECTION
 		newRebaseCmd(env),
 		newSubmitCmd(env),
 		newTopicCmd(env),
+		newHashtagsCmd(env),
+		newAttentionCmd(env),
 		newVoteCmd(env),
 		newFilesCmd(env),
 		newReviewersCmd(env),

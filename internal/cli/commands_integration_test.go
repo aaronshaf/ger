@@ -199,3 +199,41 @@ func TestInteractiveSetup(t *testing.T) {
 	r.wantCode(t, 0)
 	r.wantOut(t, "Successfully authenticated", "Configuration saved successfully!")
 }
+
+func TestRootWiredNewCommands(t *testing.T) {
+	srv, _ := setupTestServer(t)
+
+	// doctor
+	rDoc := runCLI(t, "", "", "doctor", "--json")
+	rDoc.wantCode(t, 0)
+	rDoc.wantOut(t, `"gerrit_auth"`, `"server_version"`)
+
+	// revisions & related
+	rRev := runCLI(t, "", "", "revisions", "12345", "--json")
+	rRev.wantCode(t, 0)
+	rRev.wantOut(t, `"current_patchset": 3`)
+
+	rRel := runCLI(t, "", "", "related", "12345", "--json")
+	rRel.wantCode(t, 0)
+	rRel.wantOut(t, `"outdated": true`)
+
+	// attention & hashtags
+	rAtt := runCLI(t, "", "", "attention", "12345", "--json")
+	rAtt.wantCode(t, 0)
+	rAtt.wantOut(t, `"Alice Example`)
+
+	rTag := runCLI(t, "", "", "hashtags", "12345", "--json")
+	rTag.wantCode(t, 0)
+	rTag.wantOut(t, `"perf"`)
+
+	// review with Commander-style `--label Name Value` normalization
+	rReview := runCLI(t, "", "", "review", "12345", "--code-review", "2", "--label", "QA-Review", "1", "-m", "LGTM", "--notify", "none", "--json")
+	rReview.wantCode(t, 0)
+	rReview.wantOut(t, `"Code-Review": 2`, `"QA-Review": 1`, `"notify": "NONE"`)
+
+	reviews := srv.GetPostedReviews()
+	last := reviews[len(reviews)-1]
+	if last.Body.Labels["Code-Review"] != 2 || last.Body.Labels["QA-Review"] != 1 || last.Body.Notify != "NONE" {
+		t.Fatalf("unexpected review POST: %+v", last.Body)
+	}
+}

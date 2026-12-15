@@ -39,38 +39,47 @@ Credentials are stored in `~/.ger/config.json` (mode `0600`) created by `ger set
 
 ## Key Features
 
-- **Cross-patchset comments by default:** `ger comments` queries `GET /a/changes/{id}/comments` across all patchsets, displays `patch_set` in pretty/JSON/XML output, and supports `--patchset <n>`, `--current`, and thread-aware `--unresolved`.
+- **Cross-patchset threaded comments by default:** `ger comments` queries `GET /a/changes/{id}/comments` across all patchsets, groups replies visually under their root comment, exposes `patch_set` in pretty/JSON/XML output, and supports `--patchset <n>`, `--current`, `--robot`, and thread-aware `--unresolved`.
 - **Smart `--reply-to <comment-id>`:** `ger comment --reply-to <id> -m "Done"` looks up the parent comment across all patchsets without requiring `--file` or `--line`, preserves raw Gerrit paths (`/COMMIT_MSG`, `/PATCHSET_LEVEL`), inherits `line`/`range`/`side`, defaults `unresolved: false`, and posts to the parent's patchset revision.
-- **Batch comments & replies:** `ger comment --batch` accepts inline comments and `in_reply_to` replies on stdin, validates all IDs pre-flight, and groups POSTs by target `patch_set`.
+- **Batch comments & atomic reviews:** `ger comment --batch` and `ger review` combine votes, overall message, ready/WIP state, notification control, and `in_reply_to`/inline batch comments with pre-flight ID validation and per-patchset POST grouping.
+- **Rich Gerrit metadata & stacks:** `/detail`-backed `ger show` (with submit requirements, labels, attention set, `--no-diff`, `--patchset`), multi-file inter-patchset `ger diff --base <ps>`, `ger revisions`, `ger related`, `ger attention`, `ger hashtags`, and `ger doctor`.
 - **Change-Id auto-detection:** Omit `<change-id>` to auto-detect from the `Change-Id:` footer in `HEAD`.
 - **Output formats:** Default pretty terminal output, `--json`, and `--xml` (CDATA-wrapped for LLMs).
 
 ## Common Commands
 
 ```bash
-# View change details, diff, files, reviewers
-ger show [change-id] [--json|--xml]
-ger diff [change-id] [--file <path>] [--files-only] [--patchset <n>] [--json|--xml]
-ger files [change-id] [--json|--xml]
+# View change details, diffs, revisions, stacks, files, reviewers
+ger show [change-id] [--no-diff] [--patchset <n>] [--json|--xml]
+ger diff [change-id] [--file <path>] [--files-only] [--patchset <n>] [--base <ps>] [--json|--xml]
+ger revisions [change-id] [--json|--xml]
+ger related [change-id] [--patchset <n>] [--json|--xml]
+ger files [change-id] [--patchset <n>] [--base <ps>] [--json|--xml]
 ger reviewers [change-id] [--json|--xml]
 
 # View comments across all patchsets
-ger comments [change-id]                       # all patchsets
+ger comments [change-id]                       # all patchsets, threaded
 ger comments [change-id] --unresolved          # thread-aware across patchsets
 ger comments [change-id] --patchset 2          # specific patchset
 ger comments [change-id] --current             # current patchset only
+ger comments [change-id] --robot               # include robot/CI comments
 
-# Post comments, replies, and batch reviews
+# Post comments, replies, batch reviews, and atomic reviews
 ger comment [change-id] -m "LGTM"
 echo "Review notes" | ger comment [change-id]
 ger comment [change-id] --file src/main.go --line 42 -m "Consider renaming"
 ger comment [change-id] --reply-to <comment-id> -m "Done"
 ger comment [change-id] --reply-to <comment-id> --unresolved -m "Follow-up?"
 echo '[{"in_reply_to":"<id>","message":"Done"},{"file":"a.go","line":10,"message":"Nit"}]' | ger comment [change-id] --batch
+ger review [change-id] --code-review 2 --verified 1 -m "LGTM" [--batch] [--notify none] [--ready|--wip]
 
-# Vote and manage change state
+# Vote and manage change state, attention set, and hashtags
 ger vote [change-id] --code-review 2 --verified 1 -m "LGTM"
 ger vote [change-id] --label API-Review=1
+ger attention [change-id]
+ger attention add <user> [-c <change-id>] [-m "Please review"]
+ger attention remove <user> [-c <change-id>] [-m "Done"]
+ger hashtags [change-id] [--add <tag>] [--remove <tag>]
 ger set-wip [change-id] [-m "WIP"]
 ger set-ready [change-id] [-m "Ready"]
 ger rebase [change-id] [--base <ref>] [--allow-conflicts]
@@ -80,11 +89,15 @@ ger restore [change-id] [-m "reason"]
 ger topic [change-id] [topic | --delete]
 
 # List & search
-ger list [--status open|merged|abandoned] [-n 25] [--reviewer] [--detailed]
-ger mine
-ger incoming [-f "project:my-repo"]
+ger list [--status open|merged|abandoned] [-n 25] [--reviewer] [--attention] [--no-wip] [--detailed]
+ger mine [--attention] [--no-wip]
+ger incoming [--attention] [--no-wip] [-f "project:my-repo"]
 ger team
 ger search "owner:self status:open" -n 10
+
+# Diagnostics & status
+ger status [--json|--xml]
+ger doctor [--json|--xml]
 
 # CI & build status
 ger build-status [change-id] [--watch] [--interval 10] [--timeout 1800] [--exit-status]

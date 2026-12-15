@@ -369,7 +369,7 @@ func TestClientNewEndpointsAndFallbacks(t *testing.T) {
 		case r.URL.Path == "/a/changes/12345/hashtags" && r.Method == http.MethodPost:
 			_, _ = w.Write([]byte(")]}'\n[\"z-tag\",\"a-tag\"]"))
 		case r.URL.Path == "/a/changes/12345/attention" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(")]}'\n{\"1001\":{\"account\":{\"_account_id\":1001,\"name\":\"Alice\"},\"reason\":\"review\"}}"))
+			_, _ = w.Write([]byte(")]}'\n[{\"account\":{\"_account_id\":1001,\"name\":\"Alice\"},\"reason\":\"review\"}]"))
 		case r.URL.Path == "/a/changes/12345/robotcomments":
 			_, _ = w.Write([]byte(")]}'\n{\"a.go\":[{\"id\":\"r1\",\"robot_id\":\"linter\",\"message\":\"fix\"}]}"))
 		default:
@@ -400,5 +400,29 @@ func TestClientNewEndpointsAndFallbacks(t *testing.T) {
 	rc, err := c.GetRobotComments(ctx, "12345")
 	if err != nil || len(rc["a.go"]) != 1 || rc["a.go"][0].RobotID != "linter" {
 		t.Fatalf("GetRobotComments failed: rc=%+v err=%v", rc, err)
+	}
+}
+
+func TestLabelInfoScoreUsesActualVoteRange(t *testing.T) {
+	verified := &LabelInfo{
+		Approved: &AccountInfo{Name: "CI"},
+		All:      []ApprovalInfo{{Value: 1}},
+	}
+	if sc, ok := verified.Score(); !ok || sc != 1 {
+		t.Fatalf("Verified approved with All=[+1] should score +1, got %d (%v)", sc, ok)
+	}
+
+	rejected := &LabelInfo{
+		Rejected: &AccountInfo{Name: "CI"},
+		All:      []ApprovalInfo{{Value: -1}},
+	}
+	if sc, ok := rejected.Score(); !ok || sc != -1 {
+		t.Fatalf("Verified rejected with All=[-1] should score -1, got %d (%v)", sc, ok)
+	}
+
+	// Fallback when All is absent
+	minimalCR := &LabelInfo{Approved: &AccountInfo{Name: "Bob"}}
+	if sc, ok := minimalCR.Score(); !ok || sc != 2 {
+		t.Fatalf("minimal approved label fallback should score +2, got %d (%v)", sc, ok)
 	}
 }

@@ -773,15 +773,46 @@ func (c *Client) GetRobotComments(ctx context.Context, changeID string) (map[str
 }
 
 // GetAttentionSet retrieves the current attention set of a change.
+// Gerrit's GET /changes/{id}/attention returns a JSON array of AttentionSetEntry
+// (unlike ChangeInfo.attention_set which is a map); this method handles both shapes.
 func (c *Client) GetAttentionSet(ctx context.Context, changeID string) (map[string]AttentionSetEntry, error) {
 	norm, err := NormalizeChangeIdentifier(changeID)
 	if err != nil {
 		return nil, err
 	}
 	path := fmt.Sprintf("/a/changes/%s/attention", neturl.PathEscape(norm))
-	var entries map[string]AttentionSetEntry
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &entries); err != nil {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]AttentionSetEntry{}, nil
+	}
+	if trimmed[0] == '[' {
+		var list []AttentionSetEntry
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to parse Gerrit response: %v", err)
+		}
+		entries := make(map[string]AttentionSetEntry, len(list))
+		for i, ent := range list {
+			key := strconv.Itoa(ent.Account.AccountID)
+			if ent.Account.AccountID == 0 {
+				if ent.Account.Username != "" {
+					key = ent.Account.Username
+				} else if ent.Account.Email != "" {
+					key = ent.Account.Email
+				} else {
+					key = strconv.Itoa(i)
+				}
+			}
+			entries[key] = ent
+		}
+		return entries, nil
+	}
+	var entries map[string]AttentionSetEntry
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to parse Gerrit response: %v", err)
 	}
 	if entries == nil {
 		entries = map[string]AttentionSetEntry{}

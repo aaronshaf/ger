@@ -27,31 +27,35 @@ Most commands support `--json` and `--xml` flags:
 
 **Show comprehensive change information:**
 ```bash
-ger show [change-id]
+ger show [change-id] [--no-diff] [--patchset <n>]
 ```
-Displays metadata, diff, cross-patchset comments, and review activity. Auto-detects from `HEAD` commit if omitted.
+Displays metadata (labels, submit requirements, attention set, hashtags, patchsets), diff, cross-patchset comments, and review activity via `/detail`. Auto-detects from `HEAD` commit if omitted.
 
-**View specific diff:**
+**View diffs, revisions, and relation chains:**
 ```bash
 ger diff [change-id]
-ger diff [change-id] --file src/api/client.go
-ger diff [change-id] --files-only
+ger diff [change-id] --base 2                 # inter-patchset diff across all files
+ger diff [change-id] --file src/api/client.go --base 2
+ger diff [change-id] --files-only [--base 2]
 ger diff [change-id] --patchset 2
+ger revisions [change-id]                     # list all patchsets
+ger related [change-id]                       # relation chain & submitted_together
 ```
 
-**View comments (cross-patchset by default):**
+**View comments (cross-patchset & threaded by default):**
 ```bash
-ger comments [change-id]                 # all patchsets, includes patch_set field
+ger comments [change-id]                 # all patchsets, grouped by thread
 ger comments [change-id] --unresolved    # thread-aware across patchsets (latest comment in in_reply_to chain has unresolved: true)
 ger comments [change-id] --patchset 2    # filter to patchset 2
 ger comments [change-id] --current       # filter to current patchset only
+ger comments [change-id] --robot         # include robot/CI comments
 ger comments [change-id] --json          # raw Gerrit paths (/COMMIT_MSG, /PATCHSET_LEVEL) + patch_set + id
 ger comments [change-id] --xml
 ```
 
 **List changed files / reviewers:**
 ```bash
-ger files [change-id] [--json|--xml]
+ger files [change-id] [--patchset <n>] [--base <ps>] [--json|--xml]
 ger reviewers [change-id] [--json|--xml]
 ```
 
@@ -81,6 +85,12 @@ echo '[
 ```
 Pre-flight validates all `in_reply_to` IDs before sending any POSTs and groups review POSTs by target `patch_set`.
 
+**Atomic combined review (votes + message + batch comments + state):**
+```bash
+ger review [change-id] --code-review 2 --verified 1 -m "LGTM" [--notify none]
+echo '[{"in_reply_to":"37935b71_9e79a76c","message":"Done"}]' | ger review [change-id] --batch --ready -m "Addressed feedback"
+```
+
 **Vote on a change:**
 ```bash
 ger vote [change-id] --code-review 2
@@ -92,16 +102,20 @@ ger vote [change-id] --label API-Review -1
 ### Listing & Searching Changes
 
 ```bash
-ger mine
-ger list [--status open|merged|abandoned] [-n 25] [--reviewer] [--detailed]
-ger incoming [-f "project:my-repo"]
+ger mine [--attention] [--no-wip]
+ger list [--status open|merged|abandoned] [-n 25] [--reviewer] [--attention] [--no-wip] [--detailed]
+ger incoming [--attention] [--no-wip] [-f "project:my-repo"]
 ger team
 ger search "owner:self is:wip" -n 10 --xml
 ```
 
-### Managing Changes & CI
+### Managing Changes, Attention Set, Hashtags & CI
 
 ```bash
+ger attention [change-id]
+ger attention add user@example.com [-c <change-id>] [-m "Please review"]
+ger attention remove user@example.com [-c <change-id>] [-m "Done"]
+ger hashtags [change-id] [--add tag] [--remove tag]
 ger abandon [change-id] -m "No longer needed"
 ger restore [change-id]
 ger submit [change-id]
@@ -113,6 +127,7 @@ ger retrigger [change-id]
 ger build-status [change-id] [--watch] [--interval 20] [--timeout 1800] [--exit-status]
 ger extract-url "build-summary-report" [change-id] | tail -1
 ger failures [change-id]
+ger doctor [--json|--xml]
 ```
 
 ### Git Workflows & Worktrees

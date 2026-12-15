@@ -61,23 +61,53 @@ type LabelInfo struct {
 	All          []ApprovalInfo    `json:"all,omitempty"`
 }
 
-// Score computes the effective numeric score for a label, matching Gerrit's
-// precedence (approved/rejected/recommended/disliked/value).
+// Score computes the effective numeric score for a label, preferring actual
+// vote values from All (so +1-max labels like Verified report +1 rather than
+// +2) and falling back to Gerrit's summary fields (rejected/approved/disliked/
+// recommended/value).
 func (l *LabelInfo) Score() (int, bool) {
 	if l == nil {
 		return 0, false
 	}
-	if l.Approved != nil {
-		return 2, true
+	minNeg := 0
+	maxPos := 0
+	for _, a := range l.All {
+		if a.Value < minNeg {
+			minNeg = a.Value
+		}
+		if a.Value > maxPos {
+			maxPos = a.Value
+		}
 	}
 	if l.Rejected != nil {
+		if minNeg < 0 {
+			return minNeg, true
+		}
 		return -2, true
 	}
-	if l.Recommended != nil {
-		return 1, true
+	if l.Approved != nil {
+		if maxPos > 0 {
+			return maxPos, true
+		}
+		return 2, true
 	}
 	if l.Disliked != nil {
+		if minNeg < 0 {
+			return minNeg, true
+		}
 		return -1, true
+	}
+	if l.Recommended != nil {
+		if maxPos > 0 {
+			return maxPos, true
+		}
+		return 1, true
+	}
+	if minNeg < 0 {
+		return minNeg, true
+	}
+	if maxPos > 0 {
+		return maxPos, true
 	}
 	if l.Value != nil && *l.Value != 0 {
 		return *l.Value, true
@@ -172,36 +202,36 @@ type SubmitRequirementResultInfo struct {
 
 // ChangeInfo represents a Gerrit change.
 type ChangeInfo struct {
-	ID                     string                          `json:"id"`
-	Project                string                          `json:"project"`
-	Branch                 string                          `json:"branch"`
-	ChangeID               string                          `json:"change_id"`
-	Subject                string                          `json:"subject"`
-	Status                 string                          `json:"status"`
-	Created                string                          `json:"created,omitempty"`
-	Updated                string                          `json:"updated,omitempty"`
-	Submitted              string                          `json:"submitted,omitempty"`
-	Insertions             int                             `json:"insertions,omitempty"`
-	Deletions              int                             `json:"deletions,omitempty"`
-	Number                 int                             `json:"_number"`
-	Owner                  *AccountInfo                    `json:"owner,omitempty"`
-	Labels                 map[string]*LabelInfo           `json:"labels,omitempty"`
-	Submittable            *bool                           `json:"submittable,omitempty"`
-	WorkInProgress         bool                            `json:"work_in_progress,omitempty"`
-	IsPrivate              bool                            `json:"is_private,omitempty"`
-	CurrentRevision        string                          `json:"current_revision,omitempty"`
-	Revisions              map[string]*RevisionInfo        `json:"revisions,omitempty"`
-	Topic                  string                          `json:"topic,omitempty"`
-	Hashtags               []string                        `json:"hashtags,omitempty"`
-	Reviewers              map[string][]AccountInfo        `json:"reviewers,omitempty"`
-	AttentionSet           map[string]AttentionSetEntry    `json:"attention_set,omitempty"`
-	SubmitRequirements     []SubmitRequirementResultInfo   `json:"submit_requirements,omitempty"`
-	Mergeable              *bool                           `json:"mergeable,omitempty"`
-	UnresolvedCommentCount *int                            `json:"unresolved_comment_count,omitempty"`
-	TotalCommentCount      *int                            `json:"total_comment_count,omitempty"`
-	SubmitType             string                          `json:"submit_type,omitempty"`
-	Messages               []MessageInfo                   `json:"messages,omitempty"`
-	MoreChanges            bool                            `json:"_more_changes,omitempty"`
+	ID                     string                        `json:"id"`
+	Project                string                        `json:"project"`
+	Branch                 string                        `json:"branch"`
+	ChangeID               string                        `json:"change_id"`
+	Subject                string                        `json:"subject"`
+	Status                 string                        `json:"status"`
+	Created                string                        `json:"created,omitempty"`
+	Updated                string                        `json:"updated,omitempty"`
+	Submitted              string                        `json:"submitted,omitempty"`
+	Insertions             int                           `json:"insertions,omitempty"`
+	Deletions              int                           `json:"deletions,omitempty"`
+	Number                 int                           `json:"_number"`
+	Owner                  *AccountInfo                  `json:"owner,omitempty"`
+	Labels                 map[string]*LabelInfo         `json:"labels,omitempty"`
+	Submittable            *bool                         `json:"submittable,omitempty"`
+	WorkInProgress         bool                          `json:"work_in_progress,omitempty"`
+	IsPrivate              bool                          `json:"is_private,omitempty"`
+	CurrentRevision        string                        `json:"current_revision,omitempty"`
+	Revisions              map[string]*RevisionInfo      `json:"revisions,omitempty"`
+	Topic                  string                        `json:"topic,omitempty"`
+	Hashtags               []string                      `json:"hashtags,omitempty"`
+	Reviewers              map[string][]AccountInfo      `json:"reviewers,omitempty"`
+	AttentionSet           map[string]AttentionSetEntry  `json:"attention_set,omitempty"`
+	SubmitRequirements     []SubmitRequirementResultInfo `json:"submit_requirements,omitempty"`
+	Mergeable              *bool                         `json:"mergeable,omitempty"`
+	UnresolvedCommentCount *int                          `json:"unresolved_comment_count,omitempty"`
+	TotalCommentCount      *int                          `json:"total_comment_count,omitempty"`
+	SubmitType             string                        `json:"submit_type,omitempty"`
+	Messages               []MessageInfo                 `json:"messages,omitempty"`
+	MoreChanges            bool                          `json:"_more_changes,omitempty"`
 }
 
 // CurrentPatchSetNumber returns the current patchset number if known, or 0.
