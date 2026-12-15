@@ -154,18 +154,21 @@ func FormatDiffPretty(s Styler, diffContent string) string {
 	lines := strings.Split(diffContent, "\n")
 	formatted := make([]string, 0, len(lines))
 	var stats DiffStats
+	inHunk := false
 	for _, line := range lines {
 		switch {
 		case strings.HasPrefix(line, "diff --git"):
+			inHunk = false
 			stats.Files++
 			formatted = append(formatted, s.BoldBlue(line))
-		case strings.HasPrefix(line, "index "):
+		case !inHunk && strings.HasPrefix(line, "index "):
 			formatted = append(formatted, s.Dim(line))
-		case strings.HasPrefix(line, "--- "):
+		case !inHunk && strings.HasPrefix(line, "--- "):
 			formatted = append(formatted, s.Red(line))
-		case strings.HasPrefix(line, "+++ "):
+		case !inHunk && strings.HasPrefix(line, "+++ "):
 			formatted = append(formatted, s.Green(line))
 		case strings.HasPrefix(line, "@@"):
+			inHunk = true
 			formatted = append(formatted, s.Cyan(line))
 		case strings.HasPrefix(line, "+"):
 			stats.Additions++

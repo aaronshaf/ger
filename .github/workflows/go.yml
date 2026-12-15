@@ -25,10 +25,11 @@ jobs:
           go-version-file: go.mod
       - run: go mod tidy -diff
       - run: go vet ./...
-      - run: go test -race -count=1 -coverprofile=coverage.out ./internal/apperr ./internal/cli ./internal/config ./internal/gerrit ./internal/git ./internal/output
+      - run: go test -race -count=1 -coverprofile=coverage.out ./...
       - name: Enforce minimum coverage (90%)
         run: |
-          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
+          grep -v -E '^github\.com/aaronshaf/ger/(cmd/ger|internal/fakegerrit)/' coverage.out > coverage-prod.out
+          total=$(go tool cover -func=coverage-prod.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
           echo "Total statement coverage: ${total}%"
           awk -v t="$total" 'BEGIN { if (t+0 < 90.0) { printf "Coverage %.1f%% is below 90.0%%\n", t; exit 1 } }'
       - name: Cross-compile

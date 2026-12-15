@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -513,4 +517,73 @@ func TestReviewDraftsAndAttention(t *testing.T) {
 			t.Fatalf("batch comments = %+v", review.Comments)
 		}
 	})
+
+	t.Run("batch older patchset applies ignore-attention-rules and drafts keep", func(t *testing.T) {
+		batch := `[{"in_reply_to": "c_commit_ps1", "message": "Done on PS1"}]`
+		before := len(srv.GetPostedReviews())
+		r := runCLI(t, "", batch, "review", "12345", "--batch", "--ignore-attention-rules", "--drafts", "keep", "--json")
+		r.wantCode(t, 0)
+		posted := srv.GetPostedReviews()[before:]
+		if len(posted) != 1 {
+			t.Fatalf("expected 1 review POST, got %d: %+v", len(posted), posted)
+		}
+		if posted[0].Revision != "1" || !posted[0].Body.IgnoreAutomaticAttentionSetRules || posted[0].Body.Drafts != "KEEP" {
+			t.Fatalf("older patchset batch dropped ignore-attention-rules/drafts keep: %+v", posted[0])
+		}
+	})
+}
+
+type failingCatWriter struct{ err error }
+
+func (w failingCatWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestCatStdoutEPIPEAndIOErrorHandling(t *testing.T) {
+	setupTestServer(t)
+
+	// Broken pipe (e.g. `ger cat ... | head -n 5`) must exit 0 cleanly.
+	var errBuf bytes.Buffer
+	code := Execute(context.Background(), []string{"cat", "12345", "src/cache.go"}, &Env{
+		Stdin:  strings.NewReader(""),
+		Stdout: failingCatWriter{err: syscall.EPIPE},
+		Stderr: &errBuf,
+	})
+	if code != 0 || errBuf.Len() != 0 {
+		t.Fatalf("expected EPIPE exit 0 with empty stderr, got code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// Non-EPIPE write failure must exit 74 (ExitIO), not 64 (ExitUsage).
+	errBuf.Reset()
+	code = Execute(context.Background(), []string{"cat", "12345", "src/cache.go"}, &Env{
+		Stdin:  strings.NewReader(""),
+		Stdout: failingCatWriter{err: errors.New("disk full")},
+		Stderr: &errBuf,
+	})
+	if code != 74 {
+		t.Fatalf("expected ExitIO (74) on stdout write error, got %d (stderr=%q)", code, errBuf.String())
+	}
+}
+
+func TestDraftsXMLIncludesContextAuthorAndRangeOffsets(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	sc, ec := 2, 14
+	srv.Drafts["12345"]["src/cache.go"][0].Range = &gerrit.CommentRange{
+		StartLine:      11,
+		EndLine:        11,
+		StartCharacter: &sc,
+		EndCharacter:   &ec,
+	}
+	srv.Drafts["12345"]["src/cache.go"][0].Tag = "review-note"
+
+	r := runCLI(t, "", "", "drafts", "12345", "--xml")
+	r.wantCode(t, 0)
+	r.wantOut(t,
+		"<author>",
+		"<name><![CDATA[Alice Example]]></name>",
+		"<updated>",
+		"<tag>review-note</tag>",
+		"<start_character>2</start_character>",
+		"<end_character>14</end_character>",
+		"<diff_context>",
+		"<target_line>",
+	)
 }

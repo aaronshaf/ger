@@ -177,6 +177,7 @@ func TestStrictXMLWellFormednessAcrossCommands(t *testing.T) {
 			{"trees", repoDir, "", []string{"trees", "--xml"}},
 			{"drafts", "", "", []string{"drafts", "12345", "--xml"}},
 			{"drafts add", "", "", []string{"drafts", "add", "12345", "--file", "src/cache.go", "--line", "5", "-m", "xml draft", "--xml"}},
+			{"drafts delete", "", "", []string{"drafts", "delete", "d_ps3_1", "-c", "12345", "--xml"}},
 			{"drafts publish", "", "", []string{"drafts", "publish", "12345", "-m", "publishing", "--xml"}},
 			{"cat", "", "", []string{"cat", "12345", "src/cache.go", "--xml"}},
 			{"comments ported", "", "", []string{"comments", "12345", "--ported", "--xml"}},
@@ -356,10 +357,23 @@ func TestStrictJSONContractsAcrossCommands(t *testing.T) {
 		r.wantCode(t, apperr.ExitOK)
 		assertNonNullList(t, "comments 55555", parseJSONObject(t, "comments 55555", r.stdout), "comments")
 
-		// diff 55555 --files-only
+		// diff 55555 --files-only & files 55555
 		r = runCLI(t, "", "", "diff", "55555", "--files-only", "--json")
 		r.wantCode(t, apperr.ExitOK)
 		assertNonNullList(t, "diff --files-only 55555", parseJSONObject(t, "diff --files-only 55555", r.stdout), "files")
+
+		r = runCLI(t, "", "", "files", "55555", "--json")
+		r.wantCode(t, apperr.ExitOK)
+		assertNonNullList(t, "files 55555", parseJSONObject(t, "files 55555", r.stdout), "files")
+
+		// drafts 55555 & comments 55555 --ported
+		r = runCLI(t, "", "", "drafts", "55555", "--json")
+		r.wantCode(t, apperr.ExitOK)
+		assertNonNullList(t, "drafts 55555", parseJSONObject(t, "drafts 55555", r.stdout), "drafts")
+
+		r = runCLI(t, "", "", "comments", "55555", "--ported", "--json")
+		r.wantCode(t, apperr.ExitOK)
+		assertNonNullList(t, "comments --ported 55555", parseJSONObject(t, "comments --ported 55555", r.stdout), "comments")
 
 		// reviewers 55555
 		r = runCLI(t, "", "", "reviewers", "55555", "--json")

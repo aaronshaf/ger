@@ -88,10 +88,16 @@ func (x reviewExtras) hasAction() bool {
 
 func (x reviewExtras) applyToAll(r *gerrit.ReviewInput) {
 	r.OmitDuplicateComments = x.omitDuplicates
+	r.IgnoreAutomaticAttentionSetRules = x.ignoreAttentionRules
+	if x.drafts == "KEEP" {
+		r.Drafts = "KEEP"
+	}
 }
 
 func (x reviewExtras) applyToCurrent(r *gerrit.ReviewInput) {
-	r.Drafts = x.drafts
+	if x.drafts != "" {
+		r.Drafts = x.drafts
+	}
 	r.AddToAttentionSet = x.addAttention
 	r.RemoveFromAttentionSet = x.removeAttention
 	r.IgnoreAutomaticAttentionSetRules = x.ignoreAttentionRules

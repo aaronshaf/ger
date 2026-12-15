@@ -99,7 +99,7 @@ func renderDraftsXML(changeID string, items []output.CommentWithContext) string 
 	fmt.Fprintf(&b, "  <draft_count>%d</draft_count>\n", len(items))
 	b.WriteString("  <drafts>\n")
 	for _, item := range items {
-		writeDraftXML(&b, item.Comment, "    ")
+		writeDraftXMLWithContext(&b, item.Comment, item.Context, "    ")
 	}
 	b.WriteString("  </drafts>\n")
 	b.WriteString("</drafts_result>")
@@ -107,6 +107,10 @@ func renderDraftsXML(changeID string, items []output.CommentWithContext) string 
 }
 
 func writeDraftXML(b *strings.Builder, c gerrit.CommentInfo, indent string) {
+	writeDraftXMLWithContext(b, c, nil, indent)
+}
+
+func writeDraftXMLWithContext(b *strings.Builder, c gerrit.CommentInfo, ctx *gerrit.DiffContext, indent string) {
 	fmt.Fprintf(b, "%s<draft>\n", indent)
 	fmt.Fprintf(b, "%s  <id>%s</id>\n", indent, output.EscapeXML(c.ID))
 	fmt.Fprintf(b, "%s  <path>%s</path>\n", indent, output.CDATA(c.Path))
@@ -120,15 +124,64 @@ func writeDraftXML(b *strings.Builder, c gerrit.CommentInfo, indent string) {
 		fmt.Fprintf(b, "%s  <line>%d</line>\n", indent, c.Line)
 	}
 	if c.Range != nil {
-		fmt.Fprintf(b, "%s  <range><start_line>%d</start_line><end_line>%d</end_line></range>\n", indent, c.Range.StartLine, c.Range.EndLine)
+		fmt.Fprintf(b, "%s  <range>\n", indent)
+		fmt.Fprintf(b, "%s    <start_line>%d</start_line>\n", indent, c.Range.StartLine)
+		fmt.Fprintf(b, "%s    <end_line>%d</end_line>\n", indent, c.Range.EndLine)
+		if c.Range.StartCharacter != nil {
+			fmt.Fprintf(b, "%s    <start_character>%d</start_character>\n", indent, *c.Range.StartCharacter)
+		}
+		if c.Range.EndCharacter != nil {
+			fmt.Fprintf(b, "%s    <end_character>%d</end_character>\n", indent, *c.Range.EndCharacter)
+		}
+		fmt.Fprintf(b, "%s  </range>\n", indent)
+	}
+	if c.Author != nil {
+		fmt.Fprintf(b, "%s  <author>\n", indent)
+		if c.Author.Name != "" {
+			fmt.Fprintf(b, "%s    <name>%s</name>\n", indent, output.CDATA(c.Author.Name))
+		}
+		if c.Author.Email != "" {
+			fmt.Fprintf(b, "%s    <email>%s</email>\n", indent, output.EscapeXML(c.Author.Email))
+		}
+		if c.Author.AccountID != 0 {
+			fmt.Fprintf(b, "%s    <account_id>%d</account_id>\n", indent, c.Author.AccountID)
+		}
+		fmt.Fprintf(b, "%s  </author>\n", indent)
+	}
+	if c.Updated != "" {
+		fmt.Fprintf(b, "%s  <updated>%s</updated>\n", indent, output.EscapeXML(c.Updated))
 	}
 	if c.InReplyTo != "" {
 		fmt.Fprintf(b, "%s  <in_reply_to>%s</in_reply_to>\n", indent, output.EscapeXML(c.InReplyTo))
+	}
+	if c.Tag != "" {
+		fmt.Fprintf(b, "%s  <tag>%s</tag>\n", indent, output.EscapeXML(c.Tag))
 	}
 	if c.Unresolved != nil {
 		fmt.Fprintf(b, "%s  <unresolved>%t</unresolved>\n", indent, *c.Unresolved)
 	}
 	fmt.Fprintf(b, "%s  <message>%s</message>\n", indent, output.CDATA(c.Message))
+	if ctx.HasContent() {
+		fmt.Fprintf(b, "%s  <diff_context>\n", indent)
+		if len(ctx.Before) > 0 {
+			fmt.Fprintf(b, "%s    <before>\n", indent)
+			for _, l := range ctx.Before {
+				fmt.Fprintf(b, "%s      <line>%s</line>\n", indent, output.CDATA(l))
+			}
+			fmt.Fprintf(b, "%s    </before>\n", indent)
+		}
+		if ctx.Line != "" {
+			fmt.Fprintf(b, "%s    <target_line>%s</target_line>\n", indent, output.CDATA(ctx.Line))
+		}
+		if len(ctx.After) > 0 {
+			fmt.Fprintf(b, "%s    <after>\n", indent)
+			for _, l := range ctx.After {
+				fmt.Fprintf(b, "%s      <line>%s</line>\n", indent, output.CDATA(l))
+			}
+			fmt.Fprintf(b, "%s    </after>\n", indent)
+		}
+		fmt.Fprintf(b, "%s  </diff_context>\n", indent)
+	}
 	fmt.Fprintf(b, "%s</draft>\n", indent)
 }
 
@@ -530,13 +583,17 @@ Auto-detects Change-Id from HEAD commit when no change-id is given.`,
 
 			switch {
 			case jsonOut:
-				env.println(output.JSON(map[string]any{
+				res := map[string]any{
 					"status":    "success",
 					"change_id": changeID,
 					"file":      filePath,
 					"revision":  rev,
 					"content":   string(content),
-				}))
+				}
+				if parent > 0 {
+					res["parent"] = parent
+				}
+				env.println(output.JSON(res))
 			case xmlOut:
 				env.println(output.XMLHeader)
 				env.println("<cat_result>")
@@ -544,11 +601,13 @@ Auto-detects Change-Id from HEAD commit when no change-id is given.`,
 				env.printf("  <change_id>%s</change_id>\n", output.EscapeXML(changeID))
 				env.printf("  <file>%s</file>\n", output.CDATA(filePath))
 				env.printf("  <revision>%s</revision>\n", output.EscapeXML(rev))
+				if parent > 0 {
+					env.printf("  <parent>%d</parent>\n", parent)
+				}
 				env.printf("  <content>%s</content>\n", output.CDATA(string(content)))
 				env.println("</cat_result>")
 			default:
-				_, err := env.Stdout.Write(content)
-				return err
+				_, _ = env.Stdout.Write(content)
 			}
 			return nil
 		},

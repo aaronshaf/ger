@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -83,7 +84,7 @@ func newMoveCmd(env *Env) *cobra.Command {
 		if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
 			return err
 		}
-		if branch == "" {
+		if strings.TrimSpace(branch) == "" {
 			return apperr.New(apperr.KindUsage, "--branch is required")
 		}
 		id, err := actionChangeID(env, cmd, args)
@@ -117,7 +118,7 @@ func newCherryPickCmd(env *Env) *cobra.Command {
 		if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
 			return err
 		}
-		if branch == "" {
+		if strings.TrimSpace(branch) == "" {
 			return apperr.New(apperr.KindUsage, "--branch is required")
 		}
 		if cmd.Flags().Changed("patchset") && patchset <= 0 {
@@ -185,19 +186,29 @@ func newPrivateCmd(env *Env) *cobra.Command {
 		priv := !remove
 		switch {
 		case jsonOut:
-			env.println(output.JSON(map[string]any{"status": "success", "change_id": id, "private": priv}))
+			res := map[string]any{"status": "success", "change_id": id, "private": priv}
+			if message != "" {
+				res["message"] = message
+			}
+			env.println(output.JSON(res))
 		case xmlOut:
 			env.println(output.XMLHeader)
 			env.println("<private_result>")
 			env.println("  <status>success</status>")
 			env.printf("  <change_id>%s</change_id>\n", output.EscapeXML(id))
 			env.printf("  <private>%t</private>\n", priv)
+			if message != "" {
+				env.printf("  <message>%s</message>\n", output.CDATA(message))
+			}
 			env.println("</private_result>")
 		default:
 			if priv {
 				env.printf("✓ Marked change %s private\n", id)
 			} else {
 				env.printf("✓ Made change %s public\n", id)
+			}
+			if message != "" {
+				env.printf("  Message: %s\n", message)
 			}
 		}
 		return nil

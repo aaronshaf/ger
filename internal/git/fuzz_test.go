@@ -18,24 +18,23 @@ func FuzzBuildPushRefspec(f *testing.F) {
 			Hashtags: []string{hashtag},
 			WIP:      true,
 		})
-		if strings.Contains(spec, "topic=") && strings.Contains(topic, ",") {
-			afterTopic := strings.Split(spec, "topic=")[1]
-			if comma := strings.Index(afterTopic, ","); comma > 0 {
-				val := afterTopic[:comma]
-				if strings.Contains(val, ",") {
-					t.Errorf("unescaped comma in topic value: %q", spec)
-				}
-			}
+		prefix := "refs/for/" + branch + "%"
+		if !strings.HasPrefix(spec, prefix) {
+			t.Fatalf("unexpected refspec prefix: %q", spec)
 		}
-		if strings.Contains(spec, "hashtag=") && strings.Contains(hashtag, ",") {
-			idx := strings.Index(spec, "hashtag=")
-			rest := spec[idx+len("hashtag="):]
-			if end := strings.Index(rest, ","); end > 0 {
-				val := rest[:end]
-				if strings.Contains(val, ",") {
-					t.Errorf("unescaped comma in hashtag: %q", spec)
-				}
-			}
+		opts := strings.Split(strings.TrimPrefix(spec, prefix), ",")
+		wantCount := 2 // wip + hashtag
+		if topic != "" {
+			wantCount = 3
+		}
+		if len(opts) != wantCount {
+			t.Fatalf("unescaped comma split push options: got %d options %q (want %d) for topic=%q hashtag=%q", len(opts), opts, wantCount, topic, hashtag)
+		}
+		if topic != "" && strings.Contains(topic, ",") && !strings.Contains(opts[0], "%2C") {
+			t.Errorf("expected comma in topic to be %%2C-escaped: %q", opts[0])
+		}
+		if strings.Contains(hashtag, ",") && !strings.Contains(opts[len(opts)-1], "%2C") {
+			t.Errorf("expected comma in hashtag to be %%2C-escaped: %q", opts[len(opts)-1])
 		}
 	})
 }

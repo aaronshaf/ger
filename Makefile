@@ -18,11 +18,11 @@ test-race:
 	go test -race -count=1 ./...
 
 cover:
-	go test -count=1 -coverprofile=coverage.out $(PROD_PKGS)
-	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}'); \
-	echo "Total statement coverage: $${total}% (minimum: $(MIN_COV)%)"; \
+	@trap 'rm -f coverage.out' EXIT; \
+	go test -count=1 -coverprofile=coverage.out $(PROD_PKGS) && \
+	total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}') && \
+	echo "Total statement coverage: $${total}% (minimum: $(MIN_COV)%)" && \
 	awk -v t="$$total" -v m="$(MIN_COV)" 'BEGIN { if (t+0 < m+0) { printf "FAIL: coverage %.1f%% < %.1f%%\n", t, m; exit 1 } }'
-	@rm -f coverage.out
 
 fuzz:
 	go test -run='^$$' -fuzz=FuzzParseChangeInput -fuzztime=2s ./internal/gerrit

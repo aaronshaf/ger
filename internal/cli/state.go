@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -365,9 +363,6 @@ func submitBlockReasons(ch *gerrit.ChangeInfo) []string {
 			reasons = append(reasons, "Missing Verified+1 approval")
 		}
 	}
-	if len(reasons) == 0 {
-		reasons = append(reasons, "Change does not meet submit requirements")
-	}
 	return reasons
 }
 
@@ -400,16 +395,21 @@ func newSubmitCmd(env *Env) *cobra.Command {
 
 			if ch.Submittable != nil && !*ch.Submittable {
 				reasons := submitBlockReasons(ch)
-				if ch.Mergeable != nil && !*ch.Mergeable {
-					reasons = appendMergeConflictReasons(reasons, nil)
-				} else if ch.Status == "NEW" && ch.Mergeable == nil {
+				if ch.Status == "NEW" && (ch.Mergeable == nil || !*ch.Mergeable) {
 					m, mergeErr := client.GetMergeable(cmd.Context(), changeID, "current")
-					if errors.Is(mergeErr, context.Canceled) {
-						return mergeErr
+					if mergeErr != nil && cmd.Context().Err() != nil {
+						return cmd.Context().Err()
 					}
 					if mergeErr == nil && m != nil && !m.Mergeable {
 						reasons = appendMergeConflictReasons(reasons, m.Conflicts)
+					} else if ch.Mergeable != nil && !*ch.Mergeable {
+						reasons = appendMergeConflictReasons(reasons, nil)
 					}
+				} else if ch.Mergeable != nil && !*ch.Mergeable {
+					reasons = appendMergeConflictReasons(reasons, nil)
+				}
+				if len(reasons) == 0 {
+					reasons = append(reasons, "Change does not meet submit requirements")
 				}
 
 				switch {

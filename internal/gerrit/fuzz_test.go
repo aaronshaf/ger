@@ -113,7 +113,7 @@ func FuzzBuildCommentThreads(f *testing.F) {
 	})
 }
 
-var hunkHeaderRe = regexp.MustCompile(`@@ -(\d+),(\d+) \+(\d+),(\d+) @@`)
+var hunkHeaderRe = regexp.MustCompile(`^@@ -(\d+),(\d+) \+(\d+),(\d+) @@$`)
 
 func FuzzConvertToUnifiedDiff(f *testing.F) {
 	f.Add([]byte("a"), []byte("b"), true, false)

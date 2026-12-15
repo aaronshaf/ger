@@ -98,4 +98,12 @@ func TestShowMergeabilityAndSubmitConflict(t *testing.T) {
 	if !strings.Contains(submitOut, "src/cache.go") && !strings.Contains(env.Stderr.(*bytes.Buffer).String(), "src/cache.go") {
 		t.Fatalf("submit output missing conflict file: %s", submitOut)
 	}
+
+	// When ch.Mergeable is already false AND all submit requirements pass,
+	// submit must still fetch conflict files and NOT emit the false fallback reason.
+	ch.Mergeable = &f
+	rSubmit := runCLI(t, "", "", "submit", "12345", "--json")
+	rSubmit.wantCode(t, 1)
+	rSubmit.wantOut(t, "Change has merge conflicts", "Conflict: src/cache.go")
+	rSubmit.noOut(t, "Change does not meet submit requirements")
 }
