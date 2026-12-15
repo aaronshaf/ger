@@ -423,12 +423,49 @@ func (c *Client) GetChange(ctx context.Context, changeID string) (*ChangeInfo, e
 	return &ch, nil
 }
 
+// GetChangeDetail retrieves comprehensive change details via /detail including
+// reviewers, messages, all revisions, submit requirements, attention set, and
+// detailed labels in a single HTTP request.
+func (c *Client) GetChangeDetail(ctx context.Context, changeID string) (*ChangeInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf(
+		"/a/changes/%s/detail?o=CURRENT_REVISION&o=CURRENT_COMMIT&o=CURRENT_FILES&o=ALL_REVISIONS&o=DETAILED_LABELS&o=DETAILED_ACCOUNTS&o=SUBMITTABLE&o=SUBMIT_REQUIREMENTS&o=MESSAGES",
+		neturl.PathEscape(norm),
+	)
+	var ch ChangeInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &ch); err != nil {
+		// Graceful fallback for older Gerrit instances (<3.5) that reject SUBMIT_REQUIREMENTS.
+		if ae, ok := apperr.As(err); ok && ae.StatusCode == http.StatusBadRequest {
+			fallback := fmt.Sprintf(
+				"/a/changes/%s/detail?o=CURRENT_REVISION&o=CURRENT_COMMIT&o=CURRENT_FILES&o=ALL_REVISIONS&o=DETAILED_LABELS&o=DETAILED_ACCOUNTS&o=SUBMITTABLE&o=MESSAGES",
+				neturl.PathEscape(norm),
+			)
+			if err2 := c.doJSON(ctx, http.MethodGet, fallback, nil, &ch); err2 == nil {
+				return &ch, nil
+			}
+		}
+		return nil, err
+	}
+	return &ch, nil
+}
+
 // ListChanges queries Gerrit changes using Gerrit search syntax.
 func (c *Client) ListChanges(ctx context.Context, query string) ([]ChangeInfo, error) {
+	return c.ListChangesWithLimit(ctx, query, 0)
+}
+
+// ListChangesWithLimit queries Gerrit changes with an optional server-side limit (n).
+func (c *Client) ListChangesWithLimit(ctx context.Context, query string, limit int) ([]ChangeInfo, error) {
 	if query == "" {
 		query = "is:open"
 	}
 	path := "/a/changes/?q=" + neturl.QueryEscape(query) + "&o=LABELS&o=DETAILED_LABELS&o=DETAILED_ACCOUNTS&o=SUBMITTABLE&o=CURRENT_REVISION"
+	if limit > 0 {
+		path += fmt.Sprintf("&n=%d", limit)
+	}
 	var changes []ChangeInfo
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &changes); err != nil {
 		return nil, err
@@ -611,6 +648,12 @@ func (c *Client) GetRevision(ctx context.Context, changeID, revisionID string) (
 
 // GetFiles retrieves changed files in a revision.
 func (c *Client) GetFiles(ctx context.Context, changeID, revisionID string) (map[string]FileInfo, error) {
+	return c.GetFilesWithBase(ctx, changeID, revisionID, "")
+}
+
+// GetFilesWithBase retrieves changed files in a revision, optionally diffed
+// against a base patchset number/revision.
+func (c *Client) GetFilesWithBase(ctx context.Context, changeID, revisionID, base string) (map[string]FileInfo, error) {
 	norm, err := NormalizeChangeIdentifier(changeID)
 	if err != nil {
 		return nil, err
@@ -619,6 +662,9 @@ func (c *Client) GetFiles(ctx context.Context, changeID, revisionID string) (map
 		revisionID = "current"
 	}
 	path := fmt.Sprintf("/a/changes/%s/revisions/%s/files", neturl.PathEscape(norm), neturl.PathEscape(revisionID))
+	if base != "" {
+		path += "?base=" + neturl.QueryEscape(base)
+	}
 	var files map[string]FileInfo
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &files); err != nil {
 		return nil, err
@@ -706,6 +752,132 @@ func (c *Client) GetRevisionComments(ctx context.Context, changeID, revisionID s
 		comments = map[string][]CommentInfo{}
 	}
 	return comments, nil
+}
+
+// GetRobotComments retrieves robot/CI comments across all patchsets via
+// GET /a/changes/{id}/robotcomments.
+func (c *Client) GetRobotComments(ctx context.Context, changeID string) (map[string][]RobotCommentInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/robotcomments", neturl.PathEscape(norm))
+	var comments map[string][]RobotCommentInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &comments); err != nil {
+		return nil, err
+	}
+	if comments == nil {
+		comments = map[string][]RobotCommentInfo{}
+	}
+	return comments, nil
+}
+
+// GetAttentionSet retrieves the current attention set of a change.
+func (c *Client) GetAttentionSet(ctx context.Context, changeID string) (map[string]AttentionSetEntry, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/attention", neturl.PathEscape(norm))
+	var entries map[string]AttentionSetEntry
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &entries); err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		entries = map[string]AttentionSetEntry{}
+	}
+	return entries, nil
+}
+
+// AddToAttentionSet adds a user to a change's attention set.
+func (c *Client) AddToAttentionSet(ctx context.Context, changeID string, input AttentionInput) (*AccountInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/attention", neturl.PathEscape(norm))
+	var acct AccountInfo
+	if err := c.doJSON(ctx, http.MethodPost, path, input, &acct); err != nil {
+		return nil, err
+	}
+	return &acct, nil
+}
+
+// RemoveFromAttentionSet removes a user from a change's attention set.
+func (c *Client) RemoveFromAttentionSet(ctx context.Context, changeID, accountID string, input AttentionRemoveInput) error {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/a/changes/%s/attention/%s", neturl.PathEscape(norm), neturl.PathEscape(accountID))
+	return c.doJSON(ctx, http.MethodDelete, path, input, nil)
+}
+
+// GetRelatedChanges retrieves the relation chain for a revision.
+func (c *Client) GetRelatedChanges(ctx context.Context, changeID, revisionID string) (*RelatedChangesInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	if revisionID == "" {
+		revisionID = "current"
+	}
+	path := fmt.Sprintf("/a/changes/%s/revisions/%s/related", neturl.PathEscape(norm), neturl.PathEscape(revisionID))
+	var rel RelatedChangesInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &rel); err != nil {
+		return nil, err
+	}
+	return &rel, nil
+}
+
+// GetSubmittedTogether retrieves changes that would be submitted together with changeID.
+func (c *Client) GetSubmittedTogether(ctx context.Context, changeID string) (*SubmittedTogetherInfo, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/submitted_together?o=NON_VISIBLE_CHANGES", neturl.PathEscape(norm))
+	var info SubmittedTogetherInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &info); err != nil {
+		// Older Gerrit servers return a JSON array when ?o=NON_VISIBLE_CHANGES isn't supported.
+		var list []ChangeInfo
+		fallbackPath := fmt.Sprintf("/a/changes/%s/submitted_together", neturl.PathEscape(norm))
+		if err2 := c.doJSON(ctx, http.MethodGet, fallbackPath, nil, &list); err2 == nil {
+			return &SubmittedTogetherInfo{Changes: list}, nil
+		}
+		return nil, err
+	}
+	return &info, nil
+}
+
+// GetHashtags retrieves the hashtags on a change.
+func (c *Client) GetHashtags(ctx context.Context, changeID string) ([]string, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/hashtags", neturl.PathEscape(norm))
+	var tags []string
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &tags); err != nil {
+		return nil, err
+	}
+	sort.Strings(tags)
+	return tags, nil
+}
+
+// SetHashtags adds and/or removes hashtags on a change and returns the updated list.
+func (c *Client) SetHashtags(ctx context.Context, changeID string, input HashtagsInput) ([]string, error) {
+	norm, err := NormalizeChangeIdentifier(changeID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/a/changes/%s/hashtags", neturl.PathEscape(norm))
+	var tags []string
+	if err := c.doJSON(ctx, http.MethodPost, path, input, &tags); err != nil {
+		return nil, err
+	}
+	sort.Strings(tags)
+	return tags, nil
 }
 
 // GetMessages retrieves meaningful change messages via ?o=MESSAGES.

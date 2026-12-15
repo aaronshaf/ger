@@ -142,36 +142,66 @@ type MessageInfo struct {
 	Tag            string       `json:"tag,omitempty"`
 }
 
+// AttentionSetEntry describes a user currently in a change's attention set.
+type AttentionSetEntry struct {
+	Account       AccountInfo  `json:"account"`
+	LastUpdate    string       `json:"last_update,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
+	ReasonAccount *AccountInfo `json:"reason_account,omitempty"`
+}
+
+// SubmitRequirementExpressionResult describes the evaluation of a submit
+// requirement expression on a change.
+type SubmitRequirementExpressionResult struct {
+	Expression   string   `json:"expression,omitempty"`
+	Fulfilled    bool     `json:"fulfilled"`
+	Status       string   `json:"status,omitempty"`
+	PassingAtoms []string `json:"passing_atoms,omitempty"`
+	FailingAtoms []string `json:"failing_atoms,omitempty"`
+	ErrorMessage string   `json:"error_message,omitempty"`
+}
+
+// SubmitRequirementResultInfo describes a Gerrit submit requirement result.
+type SubmitRequirementResultInfo struct {
+	Name                           string                             `json:"name"`
+	Description                    string                             `json:"description,omitempty"`
+	Status                         string                             `json:"status"`
+	IsLegacy                       bool                               `json:"is_legacy,omitempty"`
+	SubmittabilityExpressionResult *SubmitRequirementExpressionResult `json:"submittability_expression_result,omitempty"`
+}
+
 // ChangeInfo represents a Gerrit change.
 type ChangeInfo struct {
-	ID                     string                   `json:"id"`
-	Project                string                   `json:"project"`
-	Branch                 string                   `json:"branch"`
-	ChangeID               string                   `json:"change_id"`
-	Subject                string                   `json:"subject"`
-	Status                 string                   `json:"status"`
-	Created                string                   `json:"created,omitempty"`
-	Updated                string                   `json:"updated,omitempty"`
-	Submitted              string                   `json:"submitted,omitempty"`
-	Insertions             int                      `json:"insertions,omitempty"`
-	Deletions              int                      `json:"deletions,omitempty"`
-	Number                 int                      `json:"_number"`
-	Owner                  *AccountInfo             `json:"owner,omitempty"`
-	Labels                 map[string]*LabelInfo    `json:"labels,omitempty"`
-	Submittable            *bool                    `json:"submittable,omitempty"`
-	WorkInProgress         bool                     `json:"work_in_progress,omitempty"`
-	IsPrivate              bool                     `json:"is_private,omitempty"`
-	CurrentRevision        string                   `json:"current_revision,omitempty"`
-	Revisions              map[string]*RevisionInfo `json:"revisions,omitempty"`
-	Topic                  string                   `json:"topic,omitempty"`
-	Hashtags               []string                 `json:"hashtags,omitempty"`
-	Reviewers              map[string][]AccountInfo `json:"reviewers,omitempty"`
-	Mergeable              *bool                    `json:"mergeable,omitempty"`
-	UnresolvedCommentCount *int                     `json:"unresolved_comment_count,omitempty"`
-	TotalCommentCount      *int                     `json:"total_comment_count,omitempty"`
-	SubmitType             string                   `json:"submit_type,omitempty"`
-	Messages               []MessageInfo            `json:"messages,omitempty"`
-	MoreChanges            bool                     `json:"_more_changes,omitempty"`
+	ID                     string                          `json:"id"`
+	Project                string                          `json:"project"`
+	Branch                 string                          `json:"branch"`
+	ChangeID               string                          `json:"change_id"`
+	Subject                string                          `json:"subject"`
+	Status                 string                          `json:"status"`
+	Created                string                          `json:"created,omitempty"`
+	Updated                string                          `json:"updated,omitempty"`
+	Submitted              string                          `json:"submitted,omitempty"`
+	Insertions             int                             `json:"insertions,omitempty"`
+	Deletions              int                             `json:"deletions,omitempty"`
+	Number                 int                             `json:"_number"`
+	Owner                  *AccountInfo                    `json:"owner,omitempty"`
+	Labels                 map[string]*LabelInfo           `json:"labels,omitempty"`
+	Submittable            *bool                           `json:"submittable,omitempty"`
+	WorkInProgress         bool                            `json:"work_in_progress,omitempty"`
+	IsPrivate              bool                            `json:"is_private,omitempty"`
+	CurrentRevision        string                          `json:"current_revision,omitempty"`
+	Revisions              map[string]*RevisionInfo        `json:"revisions,omitempty"`
+	Topic                  string                          `json:"topic,omitempty"`
+	Hashtags               []string                        `json:"hashtags,omitempty"`
+	Reviewers              map[string][]AccountInfo        `json:"reviewers,omitempty"`
+	AttentionSet           map[string]AttentionSetEntry    `json:"attention_set,omitempty"`
+	SubmitRequirements     []SubmitRequirementResultInfo   `json:"submit_requirements,omitempty"`
+	Mergeable              *bool                           `json:"mergeable,omitempty"`
+	UnresolvedCommentCount *int                            `json:"unresolved_comment_count,omitempty"`
+	TotalCommentCount      *int                            `json:"total_comment_count,omitempty"`
+	SubmitType             string                          `json:"submit_type,omitempty"`
+	Messages               []MessageInfo                   `json:"messages,omitempty"`
+	MoreChanges            bool                            `json:"_more_changes,omitempty"`
 }
 
 // CurrentPatchSetNumber returns the current patchset number if known, or 0.
@@ -240,9 +270,62 @@ type CommentInput struct {
 
 // ReviewInput is the payload for POST /a/changes/{id}/revisions/{rev}/review.
 type ReviewInput struct {
-	Message  string                    `json:"message,omitempty"`
-	Labels   map[string]int            `json:"labels,omitempty"`
-	Comments map[string][]CommentInput `json:"comments,omitempty"`
+	Message        string                    `json:"message,omitempty"`
+	Tag            string                    `json:"tag,omitempty"`
+	Labels         map[string]int            `json:"labels,omitempty"`
+	Comments       map[string][]CommentInput `json:"comments,omitempty"`
+	Notify         string                    `json:"notify,omitempty"`
+	Ready          bool                      `json:"ready,omitempty"`
+	WorkInProgress bool                      `json:"work_in_progress,omitempty"`
+}
+
+// RobotCommentInfo represents a robot/CI comment returned by Gerrit.
+type RobotCommentInfo struct {
+	CommentInfo
+	RobotID    string `json:"robot_id,omitempty"`
+	RobotRunID string `json:"robot_run_id,omitempty"`
+	URL        string `json:"url,omitempty"`
+}
+
+// AttentionInput is the payload for POST /a/changes/{id}/attention.
+type AttentionInput struct {
+	User   string `json:"user"`
+	Reason string `json:"reason"`
+	Notify string `json:"notify,omitempty"`
+}
+
+// AttentionRemoveInput is the payload for DELETE /a/changes/{id}/attention/{id}.
+type AttentionRemoveInput struct {
+	Reason string `json:"reason"`
+	Notify string `json:"notify,omitempty"`
+}
+
+// RelatedChangeAndCommitInfo represents one change in a relation chain.
+type RelatedChangeAndCommitInfo struct {
+	Project               string      `json:"project,omitempty"`
+	ChangeID              string      `json:"change_id,omitempty"`
+	Commit                *CommitInfo `json:"commit,omitempty"`
+	ChangeNumber          int         `json:"_change_number,omitempty"`
+	RevisionNumber        int         `json:"_revision_number,omitempty"`
+	CurrentRevisionNumber int         `json:"_current_revision_number,omitempty"`
+	Status                string      `json:"status,omitempty"`
+}
+
+// RelatedChangesInfo is the response from GET /a/changes/{id}/revisions/{rev}/related.
+type RelatedChangesInfo struct {
+	Changes []RelatedChangeAndCommitInfo `json:"changes"`
+}
+
+// SubmittedTogetherInfo is the response from GET /a/changes/{id}/submitted_together.
+type SubmittedTogetherInfo struct {
+	Changes           []ChangeInfo `json:"changes"`
+	NonVisibleChanges int          `json:"non_visible_changes,omitempty"`
+}
+
+// HashtagsInput is the payload for POST /a/changes/{id}/hashtags.
+type HashtagsInput struct {
+	Add    []string `json:"add,omitempty"`
+	Remove []string `json:"remove,omitempty"`
 }
 
 // ProjectInfo describes a Gerrit project.

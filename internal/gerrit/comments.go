@@ -513,8 +513,8 @@ func DescribeBatchError(review ReviewInput) string {
 				loc = strconv.Itoa(c.Line)
 			}
 			msg := c.Message
-			if len(msg) > 50 {
-				msg = msg[:50] + "..."
+			if runes := []rune(msg); len(runes) > 50 {
+				msg = string(runes[:50]) + "..."
 			}
 			parts = append(parts, fmt.Sprintf("%s:%s %q", f, loc, msg))
 		}

@@ -38,8 +38,8 @@ func ExtractChangeIDFromMessage(message string) string {
 func ValidateGitSafe(value, fieldName string) error {
 	if value == "" || strings.HasPrefix(value, "-") || strings.Contains(value, "..") || !gitSafeRe.MatchString(value) {
 		sanitized := value
-		if len(sanitized) > 30 {
-			sanitized = sanitized[:30] + "..."
+		if runes := []rune(sanitized); len(runes) > 30 {
+			sanitized = string(runes[:30]) + "..."
 		}
 		return apperr.New(apperr.KindValidation, "%s contains invalid characters: %s", fieldName, sanitized)
 	}
@@ -50,8 +50,8 @@ func ValidateGitSafe(value, fieldName string) error {
 func ValidateGerritRef(ref string) error {
 	if !gerritRefRe.MatchString(ref) {
 		sanitized := ref
-		if len(sanitized) > 40 {
-			sanitized = sanitized[:40] + "..."
+		if runes := []rune(sanitized); len(runes) > 40 {
+			sanitized = string(runes[:40]) + "..."
 		}
 		return apperr.New(apperr.KindValidation, "Invalid Gerrit ref format: %s", sanitized)
 	}

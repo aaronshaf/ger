@@ -318,3 +318,87 @@ func TestClientRetriesGETNotPOST(t *testing.T) {
 		t.Errorf("POST should NOT retry, got %d calls", postCalls.Load())
 	}
 }
+
+func TestConvertToUnifiedDiffHunksAndSkip(t *testing.T) {
+	diff := &FileDiffContent{
+		Content: []DiffContentSection{
+			{AB: []string{"l1", "l2", "l3", "l4", "l5"}},
+			{A: []string{"old6"}, B: []string{"new6a", "new6b"}},
+			{AB: []string{"l7", "l8", "l9", "l10", "l11", "l12", "l13", "l14"}},
+			{Skip: 20},
+			{AB: []string{"l35", "l36", "l37"}},
+			{A: []string{"old38"}},
+			{AB: []string{"l39"}},
+		},
+	}
+	out := ConvertToUnifiedDiff(diff, "pkg/foo.go")
+	for _, want := range []string{
+		"diff --git a/pkg/foo.go b/pkg/foo.go",
+		"--- a/pkg/foo.go",
+		"+++ b/pkg/foo.go",
+		"@@ -3,7 +3,8 @@",
+		"-old6",
+		"+new6a",
+		"+new6b",
+		"@@ -35,5 +36,4 @@",
+		"-old38",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in unified diff:\n%s", want, out)
+		}
+	}
+
+	// Binary diff
+	bin := ConvertToUnifiedDiff(&FileDiffContent{Binary: true}, "img.png")
+	if !strings.Contains(bin, "Binary files") {
+		t.Errorf("expected binary notice, got:\n%s", bin)
+	}
+}
+
+func TestClientNewEndpointsAndFallbacks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/a/changes/12345/detail" && strings.Contains(r.URL.RawQuery, "SUBMIT_REQUIREMENTS"):
+			http.Error(w, "unknown option SUBMIT_REQUIREMENTS", http.StatusBadRequest)
+		case r.URL.Path == "/a/changes/12345/detail":
+			_, _ = w.Write([]byte(")]}'\n{\"_number\":12345,\"subject\":\"fallback detail\"}"))
+		case r.URL.Path == "/a/changes/12345/submitted_together" && strings.Contains(r.URL.RawQuery, "NON_VISIBLE_CHANGES"):
+			http.Error(w, "bad option", http.StatusBadRequest)
+		case r.URL.Path == "/a/changes/12345/submitted_together":
+			_, _ = w.Write([]byte(")]}'\n[{\"_number\":12345,\"subject\":\"demo\"}]"))
+		case r.URL.Path == "/a/changes/12345/hashtags" && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(")]}'\n[\"z-tag\",\"a-tag\"]"))
+		case r.URL.Path == "/a/changes/12345/attention" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(")]}'\n{\"1001\":{\"account\":{\"_account_id\":1001,\"name\":\"Alice\"},\"reason\":\"review\"}}"))
+		case r.URL.Path == "/a/changes/12345/robotcomments":
+			_, _ = w.Write([]byte(")]}'\n{\"a.go\":[{\"id\":\"r1\",\"robot_id\":\"linter\",\"message\":\"fix\"}]}"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClientWith(srv.URL, "Basic dGVzdDp0ZXN0", nil)
+	ctx := context.Background()
+
+	ch, err := c.GetChangeDetail(ctx, "12345")
+	if err != nil || ch.Subject != "fallback detail" {
+		t.Fatalf("GetChangeDetail fallback failed: ch=%+v err=%v", ch, err)
+	}
+	st, err := c.GetSubmittedTogether(ctx, "12345")
+	if err != nil || len(st.Changes) != 1 || st.Changes[0].Number != 12345 {
+		t.Fatalf("GetSubmittedTogether fallback failed: st=%+v err=%v", st, err)
+	}
+	tags, err := c.SetHashtags(ctx, "12345", HashtagsInput{Add: []string{"z-tag", "a-tag"}})
+	if err != nil || len(tags) != 2 || tags[0] != "a-tag" {
+		t.Fatalf("SetHashtags failed: tags=%v err=%v", tags, err)
+	}
+	att, err := c.GetAttentionSet(ctx, "12345")
+	if err != nil || att["1001"].Account.Name != "Alice" {
+		t.Fatalf("GetAttentionSet failed: att=%+v err=%v", att, err)
+	}
+	rc, err := c.GetRobotComments(ctx, "12345")
+	if err != nil || len(rc["a.go"]) != 1 || rc["a.go"][0].RobotID != "linter" {
+		t.Fatalf("GetRobotComments failed: rc=%+v err=%v", rc, err)
+	}
+}

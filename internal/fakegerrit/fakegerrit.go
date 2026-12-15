@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -40,18 +42,25 @@ type RequestLog struct {
 type Server struct {
 	*httptest.Server
 
-	mu            sync.Mutex
-	Changes       map[string]*gerrit.ChangeInfo
-	Comments      map[string]map[string][]gerrit.CommentInfo
-	Files         map[string]map[string]gerrit.FileInfo
-	FileDiffs     map[string]*gerrit.FileDiffContent
-	Patches       map[string]string
-	Messages      map[string][]gerrit.MessageInfo
-	Reviewers     map[string][]gerrit.ReviewerListItem
-	Topics        map[string]string
-	Projects      map[string]gerrit.ProjectInfo
-	Groups        map[string]gerrit.GroupDetailInfo
-	CommitMsgHook string
+	mu                sync.Mutex
+	Changes           map[string]*gerrit.ChangeInfo
+	Comments          map[string]map[string][]gerrit.CommentInfo
+	RobotComments     map[string]map[string][]gerrit.RobotCommentInfo
+	Files             map[string]map[string]gerrit.FileInfo
+	BaseFiles         map[string]map[string]gerrit.FileInfo // key: "<num>:<base>"
+	FileDiffs         map[string]*gerrit.FileDiffContent
+	BaseFileDiffs     map[string]*gerrit.FileDiffContent // key: "<base>:<path>"
+	Patches           map[string]string
+	Messages          map[string][]gerrit.MessageInfo
+	Reviewers         map[string][]gerrit.ReviewerListItem
+	Topics            map[string]string
+	Hashtags          map[string][]string
+	AttentionSet      map[string]map[string]gerrit.AttentionSetEntry
+	RelatedChanges    map[string]*gerrit.RelatedChangesInfo
+	SubmittedTogether map[string]*gerrit.SubmittedTogetherInfo
+	Projects          map[string]gerrit.ProjectInfo
+	Groups            map[string]gerrit.GroupDetailInfo
+	CommitMsgHook     string
 
 	Requests      []RequestLog
 	PostedReviews []PostedReview
@@ -61,18 +70,25 @@ type Server struct {
 // New starts a new fake Gerrit server populated with rich synthetic fixtures.
 func New() *Server {
 	s := &Server{
-		Changes:       map[string]*gerrit.ChangeInfo{},
-		Comments:      map[string]map[string][]gerrit.CommentInfo{},
-		Files:         map[string]map[string]gerrit.FileInfo{},
-		FileDiffs:     map[string]*gerrit.FileDiffContent{},
-		Patches:       map[string]string{},
-		Messages:      map[string][]gerrit.MessageInfo{},
-		Reviewers:     map[string][]gerrit.ReviewerListItem{},
-		Topics:        map[string]string{},
-		Projects:      map[string]gerrit.ProjectInfo{},
-		Groups:        map[string]gerrit.GroupDetailInfo{},
-		StatusHooks:   map[string]int{},
-		CommitMsgHook: "#!/bin/sh\necho 'Change-Id: I1111111111111111111111111111111111111111' >> \"$1\"\n",
+		Changes:           map[string]*gerrit.ChangeInfo{},
+		Comments:          map[string]map[string][]gerrit.CommentInfo{},
+		RobotComments:     map[string]map[string][]gerrit.RobotCommentInfo{},
+		Files:             map[string]map[string]gerrit.FileInfo{},
+		BaseFiles:         map[string]map[string]gerrit.FileInfo{},
+		FileDiffs:         map[string]*gerrit.FileDiffContent{},
+		BaseFileDiffs:     map[string]*gerrit.FileDiffContent{},
+		Patches:           map[string]string{},
+		Messages:          map[string][]gerrit.MessageInfo{},
+		Reviewers:         map[string][]gerrit.ReviewerListItem{},
+		Topics:            map[string]string{},
+		Hashtags:          map[string][]string{},
+		AttentionSet:      map[string]map[string]gerrit.AttentionSetEntry{},
+		RelatedChanges:    map[string]*gerrit.RelatedChangesInfo{},
+		SubmittedTogether: map[string]*gerrit.SubmittedTogetherInfo{},
+		Projects:          map[string]gerrit.ProjectInfo{},
+		Groups:            map[string]gerrit.GroupDetailInfo{},
+		StatusHooks:       map[string]int{},
+		CommitMsgHook:     "#!/bin/sh\necho 'Change-Id: I1111111111111111111111111111111111111111' >> \"$1\"\n",
 	}
 	s.seedDefaults()
 	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
@@ -81,32 +97,101 @@ func New() *Server {
 
 func (s *Server) seedDefaults() {
 	submittable := true
+	unresolvedCount := 3
 	ch := &gerrit.ChangeInfo{
-		ID:              "demo-repo~main~I0123456789abcdef0123456789abcdef01234567",
-		Project:         "demo-repo",
-		Branch:          "main",
-		ChangeID:        "I0123456789abcdef0123456789abcdef01234567",
-		Subject:         "feat: add widget caching",
-		Status:          "NEW",
-		Created:         "2026-01-10 10:00:00.000000000",
-		Updated:         "2026-01-12 15:30:00.000000000",
-		Number:          12345,
-		Owner:           &gerrit.AccountInfo{AccountID: 1001, Name: "Alice Example", Email: "alice@example.com", Username: "alice"},
-		Submittable:     &submittable,
-		CurrentRevision: "rev3sha",
-		Topic:           "caching",
+		ID:                     "demo-repo~main~I0123456789abcdef0123456789abcdef01234567",
+		Project:                "demo-repo",
+		Branch:                 "main",
+		ChangeID:               "I0123456789abcdef0123456789abcdef01234567",
+		Subject:                "feat: add widget caching",
+		Status:                 "NEW",
+		Created:                "2026-01-10 10:00:00.000000000",
+		Updated:                "2026-01-12 15:30:00.000000000",
+		Insertions:             45,
+		Deletions:              8,
+		Number:                 12345,
+		Owner:                  &gerrit.AccountInfo{AccountID: 1001, Name: "Alice Example", Email: "alice@example.com", Username: "alice"},
+		Submittable:            &submittable,
+		CurrentRevision:        "rev3sha",
+		Topic:                  "caching",
+		Hashtags:               []string{"perf", "cache"},
+		UnresolvedCommentCount: &unresolvedCount,
 		Labels: map[string]*gerrit.LabelInfo{
-			"Code-Review": {Approved: &gerrit.AccountInfo{AccountID: 1002, Name: "Bob Reviewer"}},
-			"Verified":    {Approved: &gerrit.AccountInfo{AccountID: 1003, Name: "CI Bot"}},
+			"Code-Review": {
+				Approved: &gerrit.AccountInfo{AccountID: 1002, Name: "Bob Reviewer"},
+				All: []gerrit.ApprovalInfo{
+					{AccountInfo: gerrit.AccountInfo{AccountID: 1002, Name: "Bob Reviewer", Email: "bob@example.com"}, Value: 2},
+				},
+			},
+			"Verified": {
+				Approved: &gerrit.AccountInfo{AccountID: 1003, Name: "CI Bot"},
+				All: []gerrit.ApprovalInfo{
+					{AccountInfo: gerrit.AccountInfo{AccountID: 1003, Name: "CI Bot", Email: "ci@example.com"}, Value: 1},
+				},
+			},
 		},
 		Revisions: map[string]*gerrit.RevisionInfo{
-			"rev1sha": {Number: 1, Ref: "refs/changes/45/12345/1"},
-			"rev2sha": {Number: 2, Ref: "refs/changes/45/12345/2"},
-			"rev3sha": {Number: 3, Ref: "refs/changes/45/12345/3"},
+			"rev1sha": {
+				Number:   1,
+				Kind:     "REWORK",
+				Created:  "2026-01-10 10:00:00.000000000",
+				Uploader: &gerrit.AccountInfo{AccountID: 1001, Name: "Alice Example", Email: "alice@example.com"},
+				Ref:      "refs/changes/45/12345/1",
+				Commit:   &gerrit.CommitInfo{Commit: "rev1sha", Subject: "feat: add widget caching"},
+			},
+			"rev2sha": {
+				Number:      2,
+				Kind:        "REWORK",
+				Created:     "2026-01-11 09:00:00.000000000",
+				Uploader:    &gerrit.AccountInfo{AccountID: 1001, Name: "Alice Example", Email: "alice@example.com"},
+				Ref:         "refs/changes/45/12345/2",
+				Description: "Switch to RWMutex",
+				Commit:      &gerrit.CommitInfo{Commit: "rev2sha", Subject: "feat: add widget caching"},
+			},
+			"rev3sha": {
+				Number:      3,
+				Kind:        "TRIVIAL_REBASE",
+				Created:     "2026-01-12 15:30:00.000000000",
+				Uploader:    &gerrit.AccountInfo{AccountID: 1001, Name: "Alice Example", Email: "alice@example.com"},
+				Ref:         "refs/changes/45/12345/3",
+				Description: "Rebase onto main",
+				Commit:      &gerrit.CommitInfo{Commit: "rev3sha", Subject: "feat: add widget caching"},
+			},
 		},
 		Reviewers: map[string][]gerrit.AccountInfo{
 			"REVIEWER": {{AccountID: 1002, Name: "Bob Reviewer", Email: "bob@example.com", Username: "bob"}},
 			"CC":       {{AccountID: 1004, Name: "Carol CC", Email: "carol@example.com", Username: "carol"}},
+		},
+		AttentionSet: map[string]gerrit.AttentionSetEntry{
+			"1001": {
+				Account:    gerrit.AccountInfo{AccountID: 1001, Name: "Alice Example", Email: "alice@example.com", Username: "alice"},
+				LastUpdate: "2026-01-12 08:00:00.000000000",
+				Reason:     "Bob Reviewer replied on the change",
+			},
+		},
+		SubmitRequirements: []gerrit.SubmitRequirementResultInfo{
+			{
+				Name:        "Code-Review",
+				Description: "At least one maximum vote for label 'Code-Review' is required",
+				Status:      "SATISFIED",
+				SubmittabilityExpressionResult: &gerrit.SubmitRequirementExpressionResult{
+					Expression:   "label:Code-Review=MAX -label:Code-Review=MIN",
+					Fulfilled:    true,
+					Status:       "PASS",
+					PassingAtoms: []string{"label:Code-Review=MAX"},
+				},
+			},
+			{
+				Name:        "Verified",
+				Description: "CI verification required",
+				Status:      "SATISFIED",
+				SubmittabilityExpressionResult: &gerrit.SubmitRequirementExpressionResult{
+					Expression:   "label:Verified=+1",
+					Fulfilled:    true,
+					Status:       "PASS",
+					PassingAtoms: []string{"label:Verified=+1"},
+				},
+			},
 		},
 	}
 	s.Changes["12345"] = ch
@@ -224,10 +309,80 @@ func (s *Server) seedDefaults() {
 	}
 
 	s.Reviewers["12345"] = []gerrit.ReviewerListItem{
-		{AccountID: 1002, Name: "Bob Reviewer", Email: "bob@example.com", Username: "bob"},
+		{
+			AccountID: 1002,
+			Name:      "Bob Reviewer",
+			Email:     "bob@example.com",
+			Username:  "bob",
+			Approvals: map[string]string{"Code-Review": "+2", "Verified": " 0"},
+		},
 	}
 
 	s.Topics["12345"] = "caching"
+	s.Hashtags["12345"] = []string{"cache", "perf"}
+	s.AttentionSet["12345"] = map[string]gerrit.AttentionSetEntry{
+		"1001": ch.AttentionSet["1001"],
+	}
+	s.RelatedChanges["12345"] = &gerrit.RelatedChangesInfo{
+		Changes: []gerrit.RelatedChangeAndCommitInfo{
+			{
+				Project:               "demo-repo",
+				ChangeID:              "I9999999999999999999999999999999999999999",
+				ChangeNumber:          12346,
+				RevisionNumber:        1,
+				CurrentRevisionNumber: 2,
+				Status:                "NEW",
+				Commit:                &gerrit.CommitInfo{Commit: "childsha", Subject: "feat: wire widget cache into HTTP handler"},
+			},
+			{
+				Project:               "demo-repo",
+				ChangeID:              ch.ChangeID,
+				ChangeNumber:          12345,
+				RevisionNumber:        3,
+				CurrentRevisionNumber: 3,
+				Status:                "NEW",
+				Commit:                &gerrit.CommitInfo{Commit: "rev3sha", Subject: ch.Subject},
+			},
+			{
+				Project:               "demo-repo",
+				ChangeID:              "I0000000000000000000000000000000000000001",
+				ChangeNumber:          12344,
+				RevisionNumber:        2,
+				CurrentRevisionNumber: 2,
+				Status:                "MERGED",
+				Commit:                &gerrit.CommitInfo{Commit: "parentsha", Subject: "refactor: prepare store interface"},
+			},
+		},
+	}
+	s.SubmittedTogether["12345"] = &gerrit.SubmittedTogetherInfo{
+		Changes: []gerrit.ChangeInfo{*ch},
+	}
+	s.RobotComments["12345"] = map[string][]gerrit.RobotCommentInfo{
+		"src/cache.go": {
+			{
+				CommentInfo: gerrit.CommentInfo{
+					ID:       "rc_lint_ps3",
+					PatchSet: 3,
+					Line:     6,
+					Message:  "Exported struct Store should have a doc comment",
+					Author:   &gerrit.AccountInfo{AccountID: 1003, Name: "Lint Bot"},
+					Updated:  "2026-01-12 15:35:00.000000000",
+				},
+				RobotID:    "golangci-lint",
+				RobotRunID: "run-99",
+			},
+		},
+	}
+	s.BaseFiles["12345:2"] = map[string]gerrit.FileInfo{
+		"src/cache.go": {Status: "M", LinesInserted: 4, LinesDeleted: 1},
+	}
+	s.BaseFileDiffs["2:src/cache.go"] = &gerrit.FileDiffContent{
+		Content: []gerrit.DiffContentSection{
+			{AB: []string{"package cache", "", "import \"sync\"", ""}},
+			{A: []string{"  mu sync.Mutex"}, B: []string{"  mu sync.RWMutex"}},
+			{AB: []string{"  data map[string]string", "}"}},
+		},
+	}
 
 	s.Projects["demo-repo"] = gerrit.ProjectInfo{ID: "demo-repo", Name: "demo-repo", Parent: "All-Projects", State: "ACTIVE"}
 	s.Projects["other-repo"] = gerrit.ProjectInfo{ID: "other-repo", Name: "other-repo", Parent: "All-Projects", State: "ACTIVE"}
@@ -355,7 +510,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case p == "/changes/":
-		// Deduplicate by change number
+		// Deduplicate by change number and sort deterministically.
 		seen := map[int]bool{}
 		var list []gerrit.ChangeInfo
 		for _, ch := range s.Changes {
@@ -364,6 +519,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			seen[ch.Number] = true
 			list = append(list, *ch)
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].Number > list[j].Number })
+		if nStr := r.URL.Query().Get("n"); nStr != "" {
+			if n, err := strconv.Atoi(nStr); err == nil && n > 0 && len(list) > n {
+				list = list[:n]
+			}
 		}
 		s.writeGerritJSON(w, list)
 		return
@@ -385,11 +546,17 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 	}
 	numKey := s.canonicalNumLocked(changeID)
 
-	// GET /changes/{id}
-	if len(parts) == 1 && r.Method == http.MethodGet {
+	// GET /changes/{id} or GET /changes/{id}/detail
+	if (len(parts) == 1 || (len(parts) == 2 && parts[1] == "detail")) && r.Method == http.MethodGet {
 		out := *ch
-		if strings.Contains(r.URL.RawQuery, "MESSAGES") {
+		if len(parts) == 2 || strings.Contains(r.URL.RawQuery, "MESSAGES") {
 			out.Messages = s.Messages[numKey]
+		}
+		if att, ok := s.AttentionSet[numKey]; ok {
+			out.AttentionSet = att
+		}
+		if tags, ok := s.Hashtags[numKey]; ok {
+			out.Hashtags = tags
 		}
 		s.writeGerritJSON(w, out)
 		return
@@ -402,6 +569,98 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 			cm = map[string][]gerrit.CommentInfo{}
 		}
 		s.writeGerritJSON(w, cm)
+		return
+	}
+
+	// GET /changes/{id}/robotcomments
+	if len(parts) == 2 && parts[1] == "robotcomments" && r.Method == http.MethodGet {
+		cm := s.RobotComments[numKey]
+		if cm == nil {
+			cm = map[string][]gerrit.RobotCommentInfo{}
+		}
+		s.writeGerritJSON(w, cm)
+		return
+	}
+
+	// GET/POST /changes/{id}/attention and DELETE /changes/{id}/attention/{account}
+	if len(parts) == 2 && parts[1] == "attention" {
+		switch r.Method {
+		case http.MethodGet:
+			att := s.AttentionSet[numKey]
+			if att == nil {
+				att = map[string]gerrit.AttentionSetEntry{}
+			}
+			s.writeGerritJSON(w, att)
+			return
+		case http.MethodPost:
+			var in gerrit.AttentionInput
+			_ = json.Unmarshal(body, &in)
+			if s.AttentionSet[numKey] == nil {
+				s.AttentionSet[numKey] = map[string]gerrit.AttentionSetEntry{}
+			}
+			acct := gerrit.AccountInfo{AccountID: 2002, Name: in.User, Email: in.User, Username: in.User}
+			s.AttentionSet[numKey][in.User] = gerrit.AttentionSetEntry{
+				Account:    acct,
+				LastUpdate: "2026-01-12 16:00:00.000000000",
+				Reason:     in.Reason,
+			}
+			s.writeGerritJSON(w, acct)
+			return
+		}
+	}
+	if len(parts) == 3 && parts[1] == "attention" && r.Method == http.MethodDelete {
+		acctID, _ := url.PathUnescape(parts[2])
+		if att := s.AttentionSet[numKey]; att != nil {
+			delete(att, acctID)
+			for k, v := range att {
+				if v.Account.Username == acctID || v.Account.Email == acctID || strconv.Itoa(v.Account.AccountID) == acctID {
+					delete(att, k)
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	// GET/POST /changes/{id}/hashtags
+	if len(parts) == 2 && parts[1] == "hashtags" {
+		switch r.Method {
+		case http.MethodGet:
+			tags := append([]string(nil), s.Hashtags[numKey]...)
+			s.writeGerritJSON(w, tags)
+			return
+		case http.MethodPost:
+			var in gerrit.HashtagsInput
+			_ = json.Unmarshal(body, &in)
+			set := map[string]bool{}
+			for _, t := range s.Hashtags[numKey] {
+				set[t] = true
+			}
+			for _, t := range in.Add {
+				set[t] = true
+			}
+			for _, t := range in.Remove {
+				delete(set, t)
+			}
+			out := make([]string, 0, len(set))
+			for t := range set {
+				out = append(out, t)
+			}
+			sort.Strings(out)
+			s.Hashtags[numKey] = out
+			ch.Hashtags = out
+			s.writeGerritJSON(w, out)
+			return
+		}
+	}
+
+	// GET /changes/{id}/submitted_together
+	if len(parts) == 2 && parts[1] == "submitted_together" && r.Method == http.MethodGet {
+		info := s.SubmittedTogether[numKey]
+		if info == nil {
+			info = &gerrit.SubmittedTogetherInfo{Changes: []gerrit.ChangeInfo{*ch}}
+		}
+		s.writeGerritJSON(w, info)
 		return
 	}
 
@@ -499,15 +758,34 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 			s.writeGerritJSON(w, ch)
 			return
 		case sub == "files" && len(parts) == 4 && r.Method == http.MethodGet:
+			if base := r.URL.Query().Get("base"); base != "" {
+				if bf, ok := s.BaseFiles[numKey+":"+base]; ok {
+					s.writeGerritJSON(w, bf)
+					return
+				}
+			}
 			s.writeGerritJSON(w, s.Files[numKey])
 			return
 		case sub == "files" && len(parts) == 6 && parts[5] == "diff" && r.Method == http.MethodGet:
 			fp, _ := url.PathUnescape(parts[4])
+			if base := r.URL.Query().Get("base"); base != "" {
+				if bd, ok := s.BaseFileDiffs[base+":"+fp]; ok {
+					s.writeGerritJSON(w, bd)
+					return
+				}
+			}
 			if d, ok := s.FileDiffs[fp]; ok {
 				s.writeGerritJSON(w, d)
 				return
 			}
 			http.Error(w, "diff not found", http.StatusNotFound)
+			return
+		case sub == "related" && len(parts) == 4 && r.Method == http.MethodGet:
+			rel := s.RelatedChanges[numKey]
+			if rel == nil {
+				rel = &gerrit.RelatedChangesInfo{Changes: []gerrit.RelatedChangeAndCommitInfo{}}
+			}
+			s.writeGerritJSON(w, rel)
 			return
 		case sub == "patch" && r.Method == http.MethodGet:
 			patch := s.Patches[numKey]
