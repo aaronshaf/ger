@@ -1,8 +1,10 @@
 package gerrit
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	neturl "net/url"
@@ -73,18 +75,6 @@ func decodeBase64Content(raw []byte) ([]byte, error) {
 		return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to decode base64 file content: %v", err)
 	}
 	return decoded, nil
-}
-
-func sortProjectsMap(rec map[string]ProjectInfo) []ProjectInfo {
-	projects := make([]ProjectInfo, 0, len(rec))
-	for name, info := range rec {
-		if info.Name == "" {
-			info.Name = name
-		}
-		projects = append(projects, info)
-	}
-	sort.Slice(projects, func(i, j int) bool { return projects[i].Name < projects[j].Name })
-	return projects
 }
 
 // GetProject retrieves a project via GET /a/projects/{name}.
@@ -200,11 +190,15 @@ func (c *Client) ListChildProjects(ctx context.Context, name string, recursive b
 	if recursive {
 		path += "?recursive"
 	}
-	var rec map[string]ProjectInfo
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &rec); err != nil {
+	var projects []ProjectInfo
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &projects); err != nil {
 		return nil, err
 	}
-	return sortProjectsMap(rec), nil
+	if projects == nil {
+		return []ProjectInfo{}, nil
+	}
+	sort.Slice(projects, func(i, j int) bool { return projects[i].Name < projects[j].Name })
+	return projects, nil
 }
 
 // GetProjectAccess returns project access rules.
@@ -237,7 +231,7 @@ func (c *Client) CheckProjectAccess(ctx context.Context, name, account, ref, per
 		params = append(params, "ref="+neturl.QueryEscape(ref))
 	}
 	if permission != "" {
-		params = append(params, "permission="+neturl.QueryEscape(permission))
+		params = append(params, "perm="+neturl.QueryEscape(permission))
 	}
 	path := projectAPIPath(name) + "/check.access"
 	if len(params) > 0 {
@@ -251,6 +245,7 @@ func (c *Client) CheckProjectAccess(ctx context.Context, name, account, ref, per
 }
 
 // RunProjectGC runs git GC on a project repository.
+// Gerrit returns plain-text progress output on POST /a/projects/{name}/gc.
 func (c *Client) RunProjectGC(ctx context.Context, name string, aggressive, showProgress bool) (map[string]any, error) {
 	body := map[string]any{}
 	if aggressive {
@@ -259,12 +254,21 @@ func (c *Client) RunProjectGC(ctx context.Context, name string, aggressive, show
 	if showProgress {
 		body["show_progress"] = true
 	}
-	var out map[string]any
+	bodyBytes, err := json.Marshal(body)
+	if err != nil {
+		return nil, apperr.Wrap(apperr.KindInternal, err, "Failed to encode GC request: %v", err)
+	}
 	path := projectAPIPath(name) + "/gc"
-	if err := c.doJSON(ctx, http.MethodPost, path, body, &out); err != nil {
+	raw, err := c.doRaw(ctx, http.MethodPost, path, bodyBytes, true, c.maxText)
+	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	clean := bytes.TrimSpace(StripXSSI(raw))
+	var out map[string]any
+	if len(clean) > 0 && json.Unmarshal(clean, &out) == nil && out != nil {
+		return out, nil
+	}
+	return map[string]any{"output": string(clean)}, nil
 }
 
 // IndexProject indexes a project.

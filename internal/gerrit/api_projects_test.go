@@ -61,8 +61,9 @@ func newProjectsAPITestServer(t *testing.T) (*httptest.Server, *Client) {
 			writeGerritJSON(w, map[string]any{"description": "new"})
 			return
 		case strings.HasPrefix(rest, "children/") && r.Method == http.MethodGet:
-			writeGerritJSON(w, map[string]ProjectInfo{
-				"child-a": {ID: "c1", Name: "child-a"},
+			writeGerritJSON(w, []ProjectInfo{
+				{ID: "c2", Name: "child-b"},
+				{ID: "c1", Name: "child-a"},
 			})
 			return
 		case rest == "access" && r.Method == http.MethodGet:
@@ -249,7 +250,7 @@ func TestProjectsAPIClientCoverage(t *testing.T) {
 		}
 		_ = cfg
 		children, err := c.ListChildProjects(ctx, "demo-repo", true)
-		if err != nil || len(children) != 1 {
+		if err != nil || len(children) != 2 || children[0].Name != "child-a" {
 			t.Fatalf("ListChildProjects: %v %+v", err, children)
 		}
 		access, err := c.GetProjectAccess(ctx, "demo-repo")
@@ -507,12 +508,23 @@ func TestProjectsAPIErrors(t *testing.T) {
 	}
 }
 
-func TestSortProjectsMap(t *testing.T) {
-	got := sortProjectsMap(map[string]ProjectInfo{
-		"z": {Name: ""},
-		"a": {Name: "a"},
-	})
-	if len(got) != 2 || got[0].Name != "a" {
-		t.Fatalf("sort: %+v", got)
+func TestListChildProjectsNilSlice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/gc") {
+			_, _ = w.Write([]byte("collecting garbage for \"All-Projects\":\n  done\n"))
+			return
+		}
+		_, _ = w.Write([]byte(")]}'\nnull"))
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClientWith(srv.URL, "Basic x", nil)
+	got, err := c.ListChildProjects(context.Background(), "All-Projects", false)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("got = %#v, err = %v", got, err)
+	}
+	gcOut, err := c.RunProjectGC(context.Background(), "All-Projects", false, true)
+	outStr, _ := gcOut["output"].(string)
+	if err != nil || !strings.Contains(outStr, "collecting garbage") {
+		t.Fatalf("RunProjectGC plain text = %+v, err = %v", gcOut, err)
 	}
 }

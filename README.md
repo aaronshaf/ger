@@ -126,9 +126,38 @@ ger tree rebase [--onto <ref>] [-i]
 ger tree cleanup [change-id] [--force]
 ger open [change-id]
 
-# Projects, groups, analytics
-ger projects [--pattern <regex>]
-ger groups [--pattern <regex>] [--owned] [--project <name>] [--user <acct>]
+# Projects, groups, accounts, admin & raw API
+ger projects [get|create|description|parent|head|config|children|access|gc|index|ban|stats]
+ger projects branches [list|get|create|delete|reflog|cat|mergeable]
+ger projects tags [list|get|create|delete]
+ger projects commits [get|in|files|cat|cherry-pick]
+ger projects [dashboards|labels|submit-requirements] ...
+ger groups [create|rename|description|owner|options|add-members|remove-members|subgroups|audit-log|index]
+ger accounts [search|get|create|name|status|emails|ssh-keys|gpg-keys|prefs|diff-prefs|edit-prefs|watched|stars|capabilities|groups|active|external-ids|http-password|index]
+ger access --project <name>...
+ger config [info|version|summary|caches|tasks|top-menus|capabilities|check-consistency|reload|index-changes]
+ger plugins [list|status|enable|disable|reload]
+ger api [METHOD] <path> [-d <data|@file|@->] [-q key=val] [--raw] [--anonymous]
+
+# Extended change & edit operations
+ger create-change --project <p> --branch <b> --subject <s>
+ger delete-change [change-id]
+ger commit-msg [change-id] [--set <msg>]
+ger edit [show|put|cat|delete-file|rename|restore|message|publish|rebase|delete]
+ger blame [change-id] <file> [--patchset <n>] [--base]
+ger included-in [change-id]
+ger messages [change-id] [get|delete]
+ger votes [change-id] <reviewer> | ger votes delete [change-id] <reviewer> <label>
+ger actions [change-id] [--patchset <n>]
+ger description [change-id] [--patchset <n>] [--set <desc>]
+ger ignore [change-id] [--unignore]
+ger mark-reviewed [change-id] [--unreviewed]
+ger assignee [change-id] [--set <user>|--delete]
+ger check [change-id] [--fix] | ger index [change-id]
+ger pure-revert [change-id] | ger revert-submission [change-id] | ger rebase-chain [change-id]
+ger merge-list [change-id] | ger archive [change-id] [--format tgz|tar|zip] [-o <file>]
+
+# Reviewers & analytics
 ger groups-show <group-id>
 ger groups-members <group-id>
 ger add-reviewer <reviewers...> [-c <change-id>] [--cc] [--group] [--notify <level>]

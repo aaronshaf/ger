@@ -1,6 +1,6 @@
 {
   "name": "ger",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Claude Code skill for working with Gerrit Code Review using the ger CLI tool. Provides expertise in Gerrit workflows, code review best practices, and ger command usage.",
   "author": {
     "name": "Aaron Shafovaloff",

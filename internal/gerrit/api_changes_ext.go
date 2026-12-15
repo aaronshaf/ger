@@ -177,15 +177,28 @@ func (c *Client) DeleteChange(ctx context.Context, changeID string) error {
 	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
 }
 
-// GetCommitMessage retrieves the commit message of a change via GET /a/changes/{id}/message.
+// GetCommitMessage retrieves the commit message of a change via GET /a/changes/{id}/message,
+// falling back to GET /a/changes/{id}/revisions/current/commit on Gerrit servers prior to 3.7
+// where /message only supports PUT.
 func (c *Client) GetCommitMessage(ctx context.Context, changeID string) (*CommitMessageInfo, error) {
 	norm, err := NormalizeChangeIdentifier(changeID)
 	if err != nil {
 		return nil, err
 	}
-	path := fmt.Sprintf("/a/changes/%s/message", neturl.PathEscape(norm))
+	escaped := neturl.PathEscape(norm)
+	path := fmt.Sprintf("/a/changes/%s/message", escaped)
 	var info CommitMessageInfo
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &info); err != nil {
+		if ae, ok := apperr.As(err); ok && ae.StatusCode == http.StatusNotFound {
+			commitPath := fmt.Sprintf("/a/changes/%s/revisions/current/commit", escaped)
+			var ci CommitInfo
+			if cErr := c.doJSON(ctx, http.MethodGet, commitPath, nil, &ci); cErr == nil {
+				return &CommitMessageInfo{
+					Subject:     ci.Subject,
+					FullMessage: ci.Message,
+				}, nil
+			}
+		}
 		return nil, err
 	}
 	return &info, nil
@@ -784,17 +797,22 @@ func (c *Client) RestoreChangeEditFile(ctx context.Context, changeID, restorePat
 }
 
 // GetChangeEditMessage retrieves the commit message of a change edit via GET /a/changes/{id}/edit:message.
+// Gerrit returns the commit message base64-encoded as text/plain.
 func (c *Client) GetChangeEditMessage(ctx context.Context, changeID string) (string, error) {
 	norm, err := NormalizeChangeIdentifier(changeID)
 	if err != nil {
 		return "", err
 	}
 	path := fmt.Sprintf("/a/changes/%s/edit:message", neturl.PathEscape(norm))
-	var msg string
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &msg); err != nil {
+	raw, err := c.doRaw(ctx, http.MethodGet, path, nil, true, c.maxText)
+	if err != nil {
 		return "", err
 	}
-	return msg, nil
+	decoded, err := decodeBase64Content(raw)
+	if err != nil {
+		return "", apperr.Wrap(apperr.KindNetwork, err, "Failed to decode change edit message: %v", err)
+	}
+	return string(decoded), nil
 }
 
 // SetChangeEditMessage sets the commit message of a change edit via PUT /a/changes/{id}/edit:message.

@@ -557,7 +557,7 @@ func projectsAdminHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	p := r.URL.Path
 	if strings.Contains(p, "/children/") {
-		_, _ = w.Write([]byte(")]}'\n{\"child\":{\"id\":\"c\",\"name\":\"child\"}}"))
+		_, _ = w.Write([]byte(")]}'\n[{\"id\":\"c\",\"name\":\"child\"}]"))
 		return
 	}
 	if strings.HasSuffix(p, "/gc") && r.Method == http.MethodPost {

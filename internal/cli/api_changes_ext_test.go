@@ -60,7 +60,7 @@ func setupChangesExtServer(t *testing.T) *extTestHarness {
 		case r.Method == http.MethodPost && r.URL.Path == "/a/changes/12345/edit":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/a/changes/12345/edit:message":
-			_, _ = w.Write([]byte(")]}'\n" + `"edit commit msg"`))
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte("edit commit msg"))))
 		case r.Method == http.MethodPut && r.URL.Path == "/a/changes/12345/edit:message":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/a/changes/12345/edit:publish":

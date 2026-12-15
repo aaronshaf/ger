@@ -386,7 +386,7 @@ func TestChangesExtEditAPI(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/a/changes/12345/edit:message":
-			_, _ = w.Write([]byte(")]}'\n" + `"` + editMsg + `"`))
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(editMsg))))
 		case r.Method == http.MethodPut && r.URL.Path == "/a/changes/12345/edit:message":
 			var body map[string]string
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -655,5 +655,24 @@ func TestChangesExtValidationAndNullCollectionsAndErrors(t *testing.T) {
 		if err := fn(); err == nil {
 			t.Fatalf("httpErrCalls[%d] returned nil, want error", i)
 		}
+	}
+
+	// Verify GetCommitMessage falls back to /revisions/current/commit on 404 (Gerrit 3.6).
+	srv36 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/a/changes/12345/message" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/a/changes/12345/revisions/current/commit" {
+			_, _ = w.Write([]byte(")]}'\n" + `{"subject":"fallback subject","message":"fallback subject\n\nbody"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv36.Close()
+	c36 := NewClientWith(srv36.URL, "Basic x", nil)
+	cm, err := c36.GetCommitMessage(ctx, "12345")
+	if err != nil || cm.Subject != "fallback subject" || !strings.Contains(cm.FullMessage, "body") {
+		t.Fatalf("GetCommitMessage fallback got %+v, err=%v", cm, err)
 	}
 }

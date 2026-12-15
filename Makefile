@@ -59,7 +59,7 @@ integration-gerrit:
 	trap 'exit 143' TERM; \
 	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" GERRIT_PORTLESS="$(GERRIT_PORTLESS)" ./scripts/local-gerrit.sh up && \
 	eval "$$(GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh env)" && \
-	go test -tags=integration -race -count=1 -v -run='TestLocalGerritIntegration' ./internal/cli
+	go test -tags=integration -race -count=1 -v -run='TestLocalGerrit' ./internal/cli
 
 lint:
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)

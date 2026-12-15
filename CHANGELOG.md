@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0
+
+### Full Gerrit REST API coverage
+
+- **Generic `ger api` escape hatch:** `ger api [method] <path>` (`-X`, `-d`/`@file`/`@-`, `-q`, `--content-type`, `--raw`, `--anonymous`, `--json`, `--xml`) for calling any Gerrit or plugin REST endpoint directly with automatic auth, XSSI stripping, and retries.
+- **Access, Config & Plugins APIs:** Added `ger access`, `ger config` (`info`, `version`, `summary`, `caches`, `tasks`, `top-menus`, `capabilities`, `check-consistency`, `reload`, `index-changes`), and `ger plugins` (`list`, `status`, `enable`, `disable`, `reload`).
+- **Accounts & Groups Admin APIs:** Added `ger accounts` (`search`, `get`, `create`, `name`, `status`, `emails`, `ssh-keys`, `gpg-keys`, `prefs`, `diff-prefs`, `edit-prefs`, `watched`, `stars`, `capabilities`, `groups`, `active`, `external-ids`, `http-password`, `index`) and full `ger groups` admin subcommands (`create`, `rename`, `description`, `owner`, `options`, `add-members`, `remove-members`, `subgroups`, `add-subgroups`, `remove-subgroups`, `audit-log`, `index`).
+- **Full Projects API:** Expanded `ger projects` with `get`, `create`, `description`, `parent`, `head`, `config`, `children`, `access`, `gc`, `index`, `ban`, `stats`, `branches` (`list`/`get`/`create`/`delete`/`reflog`/`cat`/`mergeable`), `tags` (`list`/`get`/`create`/`delete`), `commits` (`get`/`in`/`files`/`cat`/`cherry-pick`), `dashboards`, `labels`, and `submit-requirements`.
+- **Complete Changes & Edits API:** Added `ger create-change`, `ger delete-change`, `ger commit-msg`, `ger edit` (`show`, `put`, `cat`, `delete-file`, `rename`, `restore`, `message`, `publish`, `rebase`, `delete`), `ger blame`, `ger included-in`, `ger messages`, `ger votes`, `ger actions`, `ger description`, `ger ignore`, `ger mark-reviewed`, `ger assignee`, `ger check`, `ger index`, `ger pure-revert`, `ger revert-submission`, `ger rebase-chain`, `ger merge-list`, and `ger archive`.
+- **Live local Gerrit/PolyGerrit integration suite:** Expanded `make integration-gerrit` (with optional `portless` HTTPS `.localhost` support) to exercise all 7 official Gerrit REST API namespaces end-to-end against a real local Gerrit 3.6.8 container while keeping unit coverage >96%.
+
 ## 1.2.1
 
 ### Fixes & verification
