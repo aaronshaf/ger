@@ -27,9 +27,22 @@ func commentTargetLine(c gerrit.CommentInfo) int {
 // have a non-magic path and a positive line number (or range start line),
 // deduplicating diffs per (revision, path).
 func fetchCommentsWithContext(ctx context.Context, client *gerrit.Client, changeID string, comments []gerrit.CommentInfo) []output.CommentWithContext {
+	return fetchCommentsWithContextAt(ctx, client, changeID, comments, "")
+}
+
+func fetchCommentsWithContextAt(ctx context.Context, client *gerrit.Client, changeID string, comments []gerrit.CommentInfo, forcedRev string) []output.CommentWithContext {
 	type diffKey struct {
 		rev  string
 		path string
+	}
+	revFor := func(c gerrit.CommentInfo) string {
+		if forcedRev != "" {
+			return forcedRev
+		}
+		if c.PatchSet > 0 {
+			return strconv.Itoa(c.PatchSet)
+		}
+		return "current"
 	}
 
 	needed := make(map[diffKey]struct{})
@@ -37,11 +50,7 @@ func fetchCommentsWithContext(ctx context.Context, client *gerrit.Client, change
 		if commentTargetLine(c) <= 0 || c.Path == "" || gerrit.IsMagicFile(c.Path) {
 			continue
 		}
-		rev := "current"
-		if c.PatchSet > 0 {
-			rev = strconv.Itoa(c.PatchSet)
-		}
-		needed[diffKey{rev: rev, path: c.Path}] = struct{}{}
+		needed[diffKey{rev: revFor(c), path: c.Path}] = struct{}{}
 	}
 
 	diffs := make(map[diffKey]*gerrit.FileDiffContent, len(needed))
@@ -72,11 +81,7 @@ func fetchCommentsWithContext(ctx context.Context, client *gerrit.Client, change
 		var diffCtx *gerrit.DiffContext
 		targetLine := commentTargetLine(c)
 		if targetLine > 0 && c.Path != "" && !gerrit.IsMagicFile(c.Path) {
-			rev := "current"
-			if c.PatchSet > 0 {
-				rev = strconv.Itoa(c.PatchSet)
-			}
-			if d, ok := diffs[diffKey{rev: rev, path: c.Path}]; ok {
+			if d, ok := diffs[diffKey{rev: revFor(c), path: c.Path}]; ok {
 				diffCtx = gerrit.ExtractDiffContext(d, targetLine, c.Side, 2)
 			}
 		}
@@ -107,6 +112,60 @@ func robotCommentsToComments(byPath map[string][]gerrit.RobotCommentInfo) []gerr
 	return out
 }
 
+func commentJSONEntry(item output.CommentWithContext) map[string]any {
+	c := item.Comment
+	entry := map[string]any{
+		"id":      c.ID,
+		"message": c.Message,
+	}
+	if c.Path != "" {
+		entry["path"] = c.Path
+	}
+	if c.PatchSet > 0 {
+		entry["patch_set"] = c.PatchSet
+	}
+	if c.Side != "" {
+		entry["side"] = c.Side
+	}
+	if c.Line > 0 {
+		entry["line"] = c.Line
+	}
+	if c.Range != nil {
+		entry["range"] = c.Range
+	}
+	if c.Author != nil {
+		author := map[string]any{}
+		if c.Author.Name != "" {
+			author["name"] = c.Author.Name
+		}
+		if c.Author.Email != "" {
+			author["email"] = c.Author.Email
+		}
+		if c.Author.AccountID != 0 {
+			author["account_id"] = c.Author.AccountID
+		}
+		if len(author) > 0 {
+			entry["author"] = author
+		}
+	}
+	if c.Updated != "" {
+		entry["updated"] = c.Updated
+	}
+	if c.Unresolved != nil {
+		entry["unresolved"] = *c.Unresolved
+	}
+	if c.InReplyTo != "" {
+		entry["in_reply_to"] = c.InReplyTo
+	}
+	if c.Tag != "" {
+		entry["tag"] = c.Tag
+	}
+	if item.Context.HasContent() {
+		entry["diff_context"] = item.Context
+	}
+	return entry
+}
+
 func newCommentsCmd(env *Env) *cobra.Command {
 	var (
 		jsonOut    bool
@@ -115,6 +174,7 @@ func newCommentsCmd(env *Env) *cobra.Command {
 		patchset   int
 		current    bool
 		robot      bool
+		ported     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "comments [change-id]",
@@ -124,6 +184,9 @@ func newCommentsCmd(env *Env) *cobra.Command {
 Supports thread-aware --unresolved filtering (walks in_reply_to chains across
 patchsets so a thread is unresolved iff the latest comment in that chain has
 unresolved: true), plus --patchset <n> and --current filters.
+
+With --ported, shows comments Gerrit ported onto --patchset <n> (or the current
+patchset when --patchset is omitted). Ported line numbers refer to that patchset.
 
 Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 		Args: cobra.MaximumNArgs(1),
@@ -136,6 +199,9 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 			}
 			if cmd.Flags().Changed("patchset") && patchset <= 0 {
 				return apperr.New(apperr.KindUsage, "--patchset must be a positive integer")
+			}
+			if ported && robot {
+				return apperr.New(apperr.KindUsage, "--ported and --robot cannot be combined: robot comments are not ported")
 			}
 
 			arg := ""
@@ -151,8 +217,18 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 				return err
 			}
 
-			// Fetch all comments across all patchsets by default.
-			byPath, err := client.GetAllComments(cmd.Context(), changeID)
+			portedRev := "current"
+			if patchset > 0 {
+				portedRev = strconv.Itoa(patchset)
+			}
+
+			var byPath map[string][]gerrit.CommentInfo
+			if ported {
+				byPath, err = client.GetPortedComments(cmd.Context(), changeID, portedRev)
+			} else {
+				// Fetch all comments across all patchsets by default.
+				byPath, err = client.GetAllComments(cmd.Context(), changeID)
+			}
 			if err != nil {
 				return err
 			}
@@ -189,8 +265,7 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 				comments = unresolvedComments
 			}
 
-			// Optional patchset filtering.
-			if current {
+			if !ported && current {
 				ch, chErr := client.GetChange(cmd.Context(), changeID)
 				if chErr != nil {
 					return chErr
@@ -210,11 +285,15 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 						comments = gerrit.FilterCommentsByPatchSet(comments, maxPS)
 					}
 				}
-			} else if patchset > 0 {
+			} else if !ported && patchset > 0 {
 				comments = gerrit.FilterCommentsByPatchSet(comments, patchset)
 			}
 
-			withCtx := fetchCommentsWithContext(cmd.Context(), client, changeID, comments)
+			forcedRev := ""
+			if ported {
+				forcedRev = portedRev
+			}
+			withCtx := fetchCommentsWithContextAt(cmd.Context(), client, changeID, comments, forcedRev)
 			for i := range withCtx {
 				if id := withCtx[i].Comment.ID; id != "" {
 					if u, ok := threadUnresolved[id]; ok {
@@ -227,57 +306,7 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 			case jsonOut:
 				items := make([]map[string]any, 0, len(withCtx))
 				for _, item := range withCtx {
-					c := item.Comment
-					entry := map[string]any{
-						"id":      c.ID,
-						"message": c.Message,
-					}
-					if c.Path != "" {
-						entry["path"] = c.Path
-					}
-					if c.PatchSet > 0 {
-						entry["patch_set"] = c.PatchSet
-					}
-					if c.Side != "" {
-						entry["side"] = c.Side
-					}
-					if c.Line > 0 {
-						entry["line"] = c.Line
-					}
-					if c.Range != nil {
-						entry["range"] = c.Range
-					}
-					if c.Author != nil {
-						author := map[string]any{}
-						if c.Author.Name != "" {
-							author["name"] = c.Author.Name
-						}
-						if c.Author.Email != "" {
-							author["email"] = c.Author.Email
-						}
-						if c.Author.AccountID != 0 {
-							author["account_id"] = c.Author.AccountID
-						}
-						if len(author) > 0 {
-							entry["author"] = author
-						}
-					}
-					if c.Updated != "" {
-						entry["updated"] = c.Updated
-					}
-					if c.Unresolved != nil {
-						entry["unresolved"] = *c.Unresolved
-					}
-					if c.InReplyTo != "" {
-						entry["in_reply_to"] = c.InReplyTo
-					}
-					if c.Tag != "" {
-						entry["tag"] = c.Tag
-					}
-					if item.Context.HasContent() {
-						entry["diff_context"] = item.Context
-					}
-					items = append(items, entry)
+					items = append(items, commentJSONEntry(item))
 				}
 				env.println(output.JSON(map[string]any{
 					"status":        "success",
@@ -308,6 +337,7 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 	cmd.Flags().IntVar(&patchset, "patchset", 0, "Filter comments to a specific patchset number")
 	cmd.Flags().BoolVar(&current, "current", false, "Show only comments on the current patchset")
 	cmd.Flags().BoolVar(&robot, "robot", false, "Include robot/CI comments")
+	cmd.Flags().BoolVar(&ported, "ported", false, "Fetch comments ported to the target revision via Gerrit's ported_comments API")
 	setXMLTag(cmd, "comments_result")
 	return cmd
 }

@@ -40,19 +40,81 @@ func parseReviewLabels(cmd *cobra.Command, codeReview, verified int, rawLabels [
 	return labels, nil
 }
 
+var reviewDraftModes = map[string]string{
+	"keep":        "KEEP",
+	"publish":     "PUBLISH",
+	"publish-all": draftsPublishAll,
+	"delete":      "DELETE",
+}
+
+func parseReviewDrafts(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	mode, ok := reviewDraftModes[strings.ToLower(strings.TrimSpace(raw))]
+	if !ok {
+		return "", apperr.New(apperr.KindUsage, "invalid --drafts %q (must be keep, publish, publish-all, or delete)", raw)
+	}
+	return mode, nil
+}
+
+func attentionInputs(users []string, reason string) ([]gerrit.AttentionInput, error) {
+	out := make([]gerrit.AttentionInput, 0, len(users))
+	for _, u := range users {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return nil, apperr.New(apperr.KindUsage, "attention set user cannot be empty")
+		}
+		out = append(out, gerrit.AttentionInput{User: u, Reason: reason})
+	}
+	return out, nil
+}
+
+type reviewExtras struct {
+	drafts               string
+	omitDuplicates       bool
+	addAttention         []gerrit.AttentionInput
+	removeAttention      []gerrit.AttentionInput
+	ignoreAttentionRules bool
+}
+
+func (x reviewExtras) touchesDrafts() bool {
+	return x.drafts == "PUBLISH" || x.drafts == draftsPublishAll || x.drafts == "DELETE"
+}
+
+func (x reviewExtras) hasAction() bool {
+	return x.touchesDrafts() || len(x.addAttention) > 0 || len(x.removeAttention) > 0
+}
+
+func (x reviewExtras) applyToAll(r *gerrit.ReviewInput) {
+	r.OmitDuplicateComments = x.omitDuplicates
+}
+
+func (x reviewExtras) applyToCurrent(r *gerrit.ReviewInput) {
+	r.Drafts = x.drafts
+	r.AddToAttentionSet = x.addAttention
+	r.RemoveFromAttentionSet = x.removeAttention
+	r.IgnoreAutomaticAttentionSetRules = x.ignoreAttentionRules
+}
+
 func newReviewCmd(env *Env) *cobra.Command {
 	var (
-		message    string
-		codeReview int
-		verified   int
-		rawLabels  []string
-		batch      bool
-		notifyRaw  string
-		ready      bool
-		wip        bool
-		tag        string
-		jsonOut    bool
-		xmlOut     bool
+		message              string
+		codeReview           int
+		verified             int
+		rawLabels            []string
+		batch                bool
+		notifyRaw            string
+		ready                bool
+		wip                  bool
+		tag                  string
+		draftsRaw            string
+		omitDuplicates       bool
+		addAttention         []string
+		removeAttention      []string
+		ignoreAttentionRules bool
+		jsonOut              bool
+		xmlOut               bool
 	)
 
 	cmd := &cobra.Command{
@@ -65,6 +127,9 @@ When --batch is provided, batch comments JSON is read from stdin, validated
 pre-flight, and coalesced with votes/message/flags on the current patchset
 (posting older-patchset replies first and votes/ready/wip to "current" if no
 batch comment targets the current patchset).
+
+--drafts publish, publish-all, or delete, and --add-attention/--remove-attention,
+are attached to the current-patchset review. --omit-duplicates applies to every review.
 
 Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 		Args: cobra.MaximumNArgs(1),
@@ -83,6 +148,25 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 			if err != nil {
 				return err
 			}
+			drafts, err := parseReviewDrafts(draftsRaw)
+			if err != nil {
+				return err
+			}
+			addInputs, err := attentionInputs(addAttention, "Added via ger review")
+			if err != nil {
+				return err
+			}
+			removeInputs, err := attentionInputs(removeAttention, "Removed via ger review")
+			if err != nil {
+				return err
+			}
+			extras := reviewExtras{
+				drafts:               drafts,
+				omitDuplicates:       omitDuplicates,
+				addAttention:         addInputs,
+				removeAttention:      removeInputs,
+				ignoreAttentionRules: ignoreAttentionRules,
+			}
 
 			msg := strings.TrimSpace(message)
 			if !batch && msg == "" {
@@ -95,8 +179,8 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 				}
 			}
 
-			if !batch && msg == "" && len(labels) == 0 && !ready && !wip {
-				return apperr.New(apperr.KindUsage, "At least one action is required (use -m/--message, --code-review, --verified, --label, --batch, --ready, or --wip)")
+			if !batch && msg == "" && len(labels) == 0 && !ready && !wip && !extras.hasAction() {
+				return apperr.New(apperr.KindUsage, "At least one action is required (use -m/--message, --code-review, --verified, --label, --batch, --ready, --wip, --drafts publish|publish-all|delete, or --add-attention/--remove-attention)")
 			}
 
 			arg := ""
@@ -174,21 +258,27 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 					batches[curIdx].Review.Labels = labels
 					batches[curIdx].Review.Ready = ready
 					batches[curIdx].Review.WorkInProgress = wip
-				} else if msg != "" || len(labels) > 0 || ready || wip {
+					extras.applyToCurrent(&batches[curIdx].Review)
+				} else if msg != "" || len(labels) > 0 || ready || wip || extras.hasAction() {
+					review := gerrit.ReviewInput{
+						Message:        msg,
+						Labels:         labels,
+						Notify:         notify,
+						Ready:          ready,
+						WorkInProgress: wip,
+						Tag:            tag,
+					}
+					extras.applyToCurrent(&review)
 					batches = append(batches, gerrit.RevisionBatch{
 						Revision: "current",
 						PatchSet: currentPS,
-						Review: gerrit.ReviewInput{
-							Message:        msg,
-							Labels:         labels,
-							Notify:         notify,
-							Ready:          ready,
-							WorkInProgress: wip,
-							Tag:            tag,
-						},
+						Review:   review,
 					})
 				}
 
+				for i := range batches {
+					extras.applyToAll(&batches[i].Review)
+				}
 				for _, b := range batches {
 					if err := client.PostReviewToRevision(cmd.Context(), changeID, b.Revision, b.Review); err != nil {
 						detail := ""
@@ -218,6 +308,8 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 					Ready:          ready,
 					WorkInProgress: wip,
 				}
+				extras.applyToAll(&review)
+				extras.applyToCurrent(&review)
 				if err := client.PostReview(cmd.Context(), changeID, review); err != nil {
 					return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to post review: %v", err)
 				}
@@ -237,6 +329,11 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 	cmd.Flags().BoolVar(&ready, "ready", false, "Mark WIP change as ready for review")
 	cmd.Flags().BoolVar(&wip, "wip", false, "Mark change as work-in-progress")
 	cmd.Flags().StringVar(&tag, "tag", "", "Tag to attach to the review")
+	cmd.Flags().StringVar(&draftsRaw, "drafts", "", "Draft handling: keep, publish, publish-all (all patchsets), or delete")
+	cmd.Flags().BoolVar(&omitDuplicates, "omit-duplicates", false, "Omit comments identical to already-published ones")
+	cmd.Flags().StringArrayVar(&addAttention, "add-attention", nil, "Add a user to the attention set (repeatable)")
+	cmd.Flags().StringArrayVar(&removeAttention, "remove-attention", nil, "Remove a user from the attention set (repeatable)")
+	cmd.Flags().BoolVar(&ignoreAttentionRules, "ignore-attention-rules", false, "Skip automatic attention set rules for this review")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "review_result")
