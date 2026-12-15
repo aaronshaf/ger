@@ -241,8 +241,8 @@ func renderAnalyticsTerminal(s output.Styler, res analyticsResult) string {
 			break
 		}
 		name := r.Name
-		if len(name) > 35 {
-			name = "..." + name[len(name)-32:]
+		if runes := []rune(name); len(runes) > 35 {
+			name = "..." + string(runes[len(runes)-32:])
 		}
 		lines = append(lines, fmt.Sprintf("  %s  %s  %s",
 			s.Cyan(output.PadRight(name, 35)),
@@ -260,8 +260,8 @@ func renderAnalyticsTerminal(s output.Styler, res analyticsResult) string {
 			break
 		}
 		label := a.Name
-		if len(label) > 25 {
-			label = label[:22] + "..."
+		if runes := []rune(label); len(runes) > 25 {
+			label = string(runes[:22]) + "..."
 		}
 		lines = append(lines, fmt.Sprintf("  %s  %s  %s",
 			s.Magenta(output.PadRight(label, 25)),

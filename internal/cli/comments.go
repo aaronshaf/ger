@@ -13,9 +13,19 @@ import (
 	"github.com/aaronshaf/ger/internal/output"
 )
 
+func commentTargetLine(c gerrit.CommentInfo) int {
+	if c.Line > 0 {
+		return c.Line
+	}
+	if c.Range != nil && c.Range.StartLine > 0 {
+		return c.Range.StartLine
+	}
+	return 0
+}
+
 // fetchCommentsWithContext fetches diff context concurrently for comments that
-// have a non-magic path and a positive line number, deduplicating diffs per
-// (revision, path).
+// have a non-magic path and a positive line number (or range start line),
+// deduplicating diffs per (revision, path).
 func fetchCommentsWithContext(ctx context.Context, client *gerrit.Client, changeID string, comments []gerrit.CommentInfo) []output.CommentWithContext {
 	type diffKey struct {
 		rev  string
@@ -24,7 +34,7 @@ func fetchCommentsWithContext(ctx context.Context, client *gerrit.Client, change
 
 	needed := make(map[diffKey]struct{})
 	for _, c := range comments {
-		if c.Line <= 0 || c.Path == "" || gerrit.IsMagicFile(c.Path) {
+		if commentTargetLine(c) <= 0 || c.Path == "" || gerrit.IsMagicFile(c.Path) {
 			continue
 		}
 		rev := "current"
@@ -60,18 +70,41 @@ func fetchCommentsWithContext(ctx context.Context, client *gerrit.Client, change
 	res := make([]output.CommentWithContext, len(comments))
 	for i, c := range comments {
 		var diffCtx *gerrit.DiffContext
-		if c.Line > 0 && c.Path != "" && !gerrit.IsMagicFile(c.Path) {
+		targetLine := commentTargetLine(c)
+		if targetLine > 0 && c.Path != "" && !gerrit.IsMagicFile(c.Path) {
 			rev := "current"
 			if c.PatchSet > 0 {
 				rev = strconv.Itoa(c.PatchSet)
 			}
 			if d, ok := diffs[diffKey{rev: rev, path: c.Path}]; ok {
-				diffCtx = gerrit.ExtractDiffContext(d, c.Line, c.Side, 2)
+				diffCtx = gerrit.ExtractDiffContext(d, targetLine, c.Side, 2)
 			}
 		}
 		res[i] = output.CommentWithContext{Comment: c, Context: diffCtx}
 	}
 	return res
+}
+
+func robotCommentsToComments(byPath map[string][]gerrit.RobotCommentInfo) []gerrit.CommentInfo {
+	var out []gerrit.CommentInfo
+	for rawPath, list := range byPath {
+		for _, rc := range list {
+			c := rc.CommentInfo
+			c.Path = rawPath
+			if c.Author == nil {
+				name := rc.RobotID
+				if name == "" {
+					name = "Robot"
+				}
+				c.Author = &gerrit.AccountInfo{Name: name}
+			}
+			if c.Tag == "" && rc.RobotID != "" {
+				c.Tag = rc.RobotID
+			}
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func newCommentsCmd(env *Env) *cobra.Command {
@@ -81,6 +114,7 @@ func newCommentsCmd(env *Env) *cobra.Command {
 		unresolved bool
 		patchset   int
 		current    bool
+		robot      bool
 	)
 	cmd := &cobra.Command{
 		Use:   "comments [change-id]",
@@ -124,6 +158,27 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 			}
 			comments := gerrit.FlattenComments(byPath)
 
+			if robot {
+				robotByPath, robotErr := client.GetRobotComments(cmd.Context(), changeID)
+				if robotErr != nil {
+					return robotErr
+				}
+				comments = append(comments, robotCommentsToComments(robotByPath)...)
+				gerrit.SortCommentsByLocation(comments)
+			}
+
+			// Compute cross-patchset thread resolution state before filtering so
+			// filtered views (e.g. --patchset/--current) do not mislabel resolved roots.
+			threads := gerrit.BuildCommentThreads(comments)
+			threadUnresolved := make(map[string]bool, len(comments))
+			for _, t := range threads {
+				for _, tc := range t.Comments {
+					if tc.ID != "" {
+						threadUnresolved[tc.ID] = t.Unresolved
+					}
+				}
+			}
+
 			// Thread-aware unresolved filtering walks in_reply_to across ALL patchsets.
 			if unresolved {
 				comments = gerrit.FilterUnresolvedThreads(comments)
@@ -155,6 +210,13 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 			}
 
 			withCtx := fetchCommentsWithContext(cmd.Context(), client, changeID, comments)
+			for i := range withCtx {
+				if id := withCtx[i].Comment.ID; id != "" {
+					if u, ok := threadUnresolved[id]; ok {
+						withCtx[i].ThreadUnresolved = gerrit.BoolPtr(u)
+					}
+				}
+			}
 
 			switch {
 			case jsonOut:
@@ -204,6 +266,9 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 					if c.InReplyTo != "" {
 						entry["in_reply_to"] = c.InReplyTo
 					}
+					if c.Tag != "" {
+						entry["tag"] = c.Tag
+					}
 					if item.Context.HasContent() {
 						entry["diff_context"] = item.Context
 					}
@@ -237,6 +302,7 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 	_ = cmd.Flags().MarkHidden("unresolved-only")
 	cmd.Flags().IntVar(&patchset, "patchset", 0, "Filter comments to a specific patchset number")
 	cmd.Flags().BoolVar(&current, "current", false, "Show only comments on the current patchset")
+	cmd.Flags().BoolVar(&robot, "robot", false, "Include robot/CI comments")
 	setXMLTag(cmd, "comments_result")
 	return cmd
 }

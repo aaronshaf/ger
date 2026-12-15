@@ -1,0 +1,346 @@
+package cli
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/aaronshaf/ger/internal/apperr"
+	"github.com/aaronshaf/ger/internal/gerrit"
+	"github.com/aaronshaf/ger/internal/output"
+)
+
+func parseReviewLabels(cmd *cobra.Command, codeReview, verified int, rawLabels []string) (map[string]int, error) {
+	labels := map[string]int{}
+	if cmd.Flags().Changed("code-review") {
+		labels["Code-Review"] = codeReview
+	}
+	if cmd.Flags().Changed("verified") {
+		labels["Verified"] = verified
+	}
+	for _, spec := range rawLabels {
+		name, valStr, ok := strings.Cut(spec, "=")
+		if !ok {
+			name, valStr, ok = strings.Cut(spec, ":")
+		}
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, apperr.New(apperr.KindUsage, "Invalid --label %q: expected <name>=<value> or <name>:<value>", spec)
+		}
+		v, err := strconv.Atoi(strings.TrimSpace(valStr))
+		if err != nil {
+			return nil, apperr.New(apperr.KindUsage, "Invalid label value for %s: %s (must be an integer)", strings.TrimSpace(name), valStr)
+		}
+		labels[strings.TrimSpace(name)] = v
+	}
+	if len(labels) == 0 {
+		return nil, nil
+	}
+	return labels, nil
+}
+
+func newReviewCmd(env *Env) *cobra.Command {
+	var (
+		message    string
+		codeReview int
+		verified   int
+		rawLabels  []string
+		batch      bool
+		notifyRaw  string
+		ready      bool
+		wip        bool
+		tag        string
+		jsonOut    bool
+		xmlOut     bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "review [change-id]",
+		Short: "Submit an atomic review with votes, message, state, and batch comments",
+		Long: `Post an atomic Gerrit review combining votes, overall message, ready/WIP
+state transitions, notification control, and optional batch inline comments/replies.
+
+When --batch is provided, batch comments JSON is read from stdin, validated
+pre-flight, and coalesced with votes/message/flags on the current patchset
+(posting older-patchset replies first and votes/ready/wip to "current" if no
+batch comment targets the current patchset).
+
+Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
+				return err
+			}
+			if ready && wip {
+				return apperr.New(apperr.KindUsage, "--ready and --wip are mutually exclusive")
+			}
+			notify, err := parseNotifyLevel(notifyRaw)
+			if err != nil {
+				return err
+			}
+			labels, err := parseReviewLabels(cmd, codeReview, verified, rawLabels)
+			if err != nil {
+				return err
+			}
+
+			msg := strings.TrimSpace(message)
+			if !batch && msg == "" {
+				piped, ok, readErr := env.readPipedStdin(cmd.Context())
+				if readErr != nil {
+					return readErr
+				}
+				if ok {
+					msg = strings.TrimSpace(piped)
+				}
+			}
+
+			if !batch && msg == "" && len(labels) == 0 && !ready && !wip {
+				return apperr.New(apperr.KindUsage, "At least one action is required (use -m/--message, --code-review, --verified, --label, --batch, --ready, or --wip)")
+			}
+
+			arg := ""
+			if len(args) > 0 {
+				arg = args[0]
+			}
+			changeID, err := env.resolveChangeID(cmd.Context(), arg)
+			if err != nil {
+				return err
+			}
+			client, _, err := env.client()
+			if err != nil {
+				return err
+			}
+			change, err := client.GetChange(cmd.Context(), changeID)
+			if err != nil {
+				return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to get change: %v", err)
+			}
+
+			var postedComments []gerrit.ResolvedBatchComment
+			if batch {
+				raw, _, err := env.readPipedStdin(cmd.Context())
+				if err != nil {
+					return err
+				}
+				entries, topMsg, err := parseBatchPayload(raw)
+				if err != nil {
+					return err
+				}
+				if strings.TrimSpace(topMsg) != "" {
+					msg = strings.TrimSpace(topMsg)
+				}
+
+				needsLookup := false
+				for _, e := range entries {
+					if strings.TrimSpace(e.InReplyTo) != "" {
+						needsLookup = true
+						break
+					}
+				}
+				var parentIndex map[string]gerrit.CommentInfo
+				if needsLookup {
+					allComments, err := client.GetAllComments(cmd.Context(), changeID)
+					if err != nil {
+						return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to fetch comments for batch reply resolution: %v", err)
+					}
+					parentIndex = gerrit.IndexCommentsByID(allComments)
+				}
+
+				currentPS := change.CurrentPatchSetNumber()
+				batches, err := gerrit.ResolveBatchEntries(entries, parentIndex, "", currentPS)
+				if err != nil {
+					return err
+				}
+
+				currentRev := "current"
+				if currentPS > 0 {
+					currentRev = strconv.Itoa(currentPS)
+				}
+				curIdx := -1
+				for i := range batches {
+					if notify != "" {
+						batches[i].Review.Notify = notify
+					}
+					if tag != "" {
+						batches[i].Review.Tag = tag
+					}
+					if batches[i].Revision == currentRev || batches[i].Revision == "current" {
+						curIdx = i
+					}
+				}
+
+				if curIdx >= 0 {
+					batches[curIdx].Review.Message = msg
+					batches[curIdx].Review.Labels = labels
+					batches[curIdx].Review.Ready = ready
+					batches[curIdx].Review.WorkInProgress = wip
+				} else if msg != "" || len(labels) > 0 || ready || wip || tag != "" {
+					batches = append(batches, gerrit.RevisionBatch{
+						Revision: "current",
+						PatchSet: currentPS,
+						Review: gerrit.ReviewInput{
+							Message:        msg,
+							Labels:         labels,
+							Notify:         notify,
+							Ready:          ready,
+							WorkInProgress: wip,
+							Tag:            tag,
+						},
+					})
+				}
+
+				for _, b := range batches {
+					if err := client.PostReviewToRevision(cmd.Context(), changeID, b.Revision, b.Review); err != nil {
+						return apperr.WrapPreserve(
+							apperr.KindNetwork,
+							err,
+							"Failed to post review (revision %s): %v",
+							b.Revision,
+							err,
+						)
+					}
+					postedComments = append(postedComments, b.Entries...)
+				}
+			} else {
+				review := gerrit.ReviewInput{
+					Message:        msg,
+					Tag:            tag,
+					Labels:         labels,
+					Notify:         notify,
+					Ready:          ready,
+					WorkInProgress: wip,
+				}
+				if err := client.PostReview(cmd.Context(), changeID, review); err != nil {
+					return apperr.WrapPreserve(apperr.KindNetwork, err, "Failed to post review: %v", err)
+				}
+			}
+
+			renderReviewOutput(env, change, changeID, msg, labels, len(postedComments), ready, wip, notify, tag, jsonOut, xmlOut)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVarP(&message, "message", "m", "", "Review message")
+	cmd.Flags().IntVar(&codeReview, "code-review", 0, "Code-Review vote (-2 to +2)")
+	cmd.Flags().IntVar(&verified, "verified", 0, "Verified vote (-1 to +1)")
+	cmd.Flags().StringArrayVar(&rawLabels, "label", nil, "Label vote: --label Name=Value or --label Name:Value (repeatable)")
+	cmd.Flags().BoolVar(&batch, "batch", false, "Read batch comments JSON from stdin")
+	cmd.Flags().StringVar(&notifyRaw, "notify", "", "Notification level: none, owner, owner_reviewers, all")
+	cmd.Flags().BoolVar(&ready, "ready", false, "Mark WIP change as ready for review")
+	cmd.Flags().BoolVar(&wip, "wip", false, "Mark change as work-in-progress")
+	cmd.Flags().StringVar(&tag, "tag", "", "Tag to attach to the review")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
+	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
+	setXMLTag(cmd, "review_result")
+	return cmd
+}
+
+func renderReviewOutput(
+	env *Env,
+	ch *gerrit.ChangeInfo,
+	changeID string,
+	msg string,
+	labels map[string]int,
+	commentCount int,
+	ready, wip bool,
+	notify, tag string,
+	jsonOut, xmlOut bool,
+) {
+	labelNames := make([]string, 0, len(labels))
+	for k := range labels {
+		labelNames = append(labelNames, k)
+	}
+	sort.Strings(labelNames)
+
+	switch {
+	case jsonOut:
+		res := map[string]any{
+			"status":        "success",
+			"change_id":     changeID,
+			"change_number": ch.Number,
+			"subject":       ch.Subject,
+			"comment_count": commentCount,
+		}
+		if len(labels) > 0 {
+			res["labels"] = labels
+		}
+		if msg != "" {
+			res["message"] = msg
+		}
+		if ready {
+			res["ready"] = true
+		}
+		if wip {
+			res["wip"] = true
+		}
+		if notify != "" {
+			res["notify"] = notify
+		}
+		if tag != "" {
+			res["tag"] = tag
+		}
+		env.println(output.JSON(res))
+	case xmlOut:
+		env.println(output.XMLHeader)
+		env.println("<review_result>")
+		env.println("  <status>success</status>")
+		env.printf("  <change_id>%s</change_id>\n", output.EscapeXML(changeID))
+		env.printf("  <change_number>%d</change_number>\n", ch.Number)
+		env.printf("  <subject>%s</subject>\n", output.CDATA(ch.Subject))
+		env.printf("  <comment_count>%d</comment_count>\n", commentCount)
+		if len(labelNames) > 0 {
+			env.println("  <labels>")
+			for _, k := range labelNames {
+				env.printf(`    <label name="%s">%d</label>`+"\n", output.EscapeXML(k), labels[k])
+			}
+			env.println("  </labels>")
+		}
+		if msg != "" {
+			env.printf("  <message>%s</message>\n", output.CDATA(msg))
+		}
+		if ready {
+			env.println("  <ready>true</ready>")
+		}
+		if wip {
+			env.println("  <wip>true</wip>")
+		}
+		if notify != "" {
+			env.printf("  <notify>%s</notify>\n", output.EscapeXML(notify))
+		}
+		if tag != "" {
+			env.printf("  <tag>%s</tag>\n", output.CDATA(tag))
+		}
+		env.println("</review_result>")
+	default:
+		env.printf("✓ Review posted on change %d: %s\n", ch.Number, ch.Subject)
+		if len(labelNames) > 0 {
+			parts := make([]string, 0, len(labelNames))
+			for _, k := range labelNames {
+				v := labels[k]
+				sign := ""
+				if v >= 0 {
+					sign = "+"
+				}
+				parts = append(parts, k+" "+sign+strconv.Itoa(v))
+			}
+			env.printf("  Labels: %s\n", strings.Join(parts, ", "))
+		}
+		if commentCount > 0 {
+			env.printf("  Comments: %d posted\n", commentCount)
+		}
+		if ready {
+			env.println("  State: ready")
+		} else if wip {
+			env.println("  State: wip")
+		}
+		if notify != "" {
+			env.printf("  Notify: %s\n", notify)
+		}
+		if tag != "" {
+			env.printf("  Tag: %s\n", tag)
+		}
+		if msg != "" {
+			env.printf("  Message: %s\n", msg)
+		}
+	}
+}

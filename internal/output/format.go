@@ -2,6 +2,7 @@ package output
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -194,10 +195,12 @@ func FormatFilesList(s Styler, files []string) string {
 	return b.String()
 }
 
-// CommentWithContext pairs a CommentInfo with optional diff context.
+// CommentWithContext pairs a CommentInfo with optional diff context and
+// optional cross-patchset thread resolution state.
 type CommentWithContext struct {
-	Comment gerrit.CommentInfo
-	Context *gerrit.DiffContext
+	Comment          gerrit.CommentInfo
+	Context          *gerrit.DiffContext
+	ThreadUnresolved *bool
 }
 
 // DisplayPath returns a human-readable file header while preserving raw Gerrit paths.
@@ -212,7 +215,156 @@ func DisplayPath(rawPath string) string {
 	}
 }
 
-// FormatCommentsPretty formats comments with patch_set, comment ID, and diff context.
+func commentLessByLocation(a, b gerrit.CommentInfo) bool {
+	if a.Path != b.Path {
+		return a.Path < b.Path
+	}
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	if a.PatchSet != b.PatchSet {
+		return a.PatchSet < b.PatchSet
+	}
+	if a.Updated != b.Updated {
+		return a.Updated < b.Updated
+	}
+	return a.ID < b.ID
+}
+
+func groupCommentItemsIntoThreads(items []CommentWithContext) [][]CommentWithContext {
+	byID := make(map[string]int, len(items))
+	for i, item := range items {
+		if id := item.Comment.ID; id != "" {
+			if _, exists := byID[id]; !exists {
+				byID[id] = i
+			}
+		}
+	}
+
+	children := make(map[int][]int)
+	var rootIdxs []int
+	for i, item := range items {
+		if replyTo := item.Comment.InReplyTo; replyTo != "" {
+			if pIdx, exists := byID[replyTo]; exists && pIdx != i {
+				children[pIdx] = append(children[pIdx], i)
+				continue
+			}
+		}
+		rootIdxs = append(rootIdxs, i)
+	}
+
+	type threadedNode struct {
+		idx   int
+		depth int
+	}
+	visited := make([]bool, len(items))
+	var collect func(idx, depth int, out *[]threadedNode)
+	collect = func(idx, depth int, out *[]threadedNode) {
+		if visited[idx] {
+			return
+		}
+		visited[idx] = true
+		*out = append(*out, threadedNode{idx: idx, depth: depth})
+		for _, childIdx := range children[idx] {
+			collect(childIdx, depth+1, out)
+		}
+	}
+
+	buildThread := func(nodes []threadedNode) []CommentWithContext {
+		sort.SliceStable(nodes, func(i, j int) bool {
+			a, b := nodes[i], nodes[j]
+			if (a.depth == 0) != (b.depth == 0) {
+				return a.depth == 0
+			}
+			ca, cb := items[a.idx].Comment, items[b.idx].Comment
+			if ca.Updated != cb.Updated {
+				return ca.Updated < cb.Updated
+			}
+			if a.depth != b.depth {
+				return a.depth < b.depth
+			}
+			if ca.PatchSet != cb.PatchSet {
+				return ca.PatchSet < cb.PatchSet
+			}
+			return ca.ID < cb.ID
+		})
+		thread := make([]CommentWithContext, len(nodes))
+		for i, n := range nodes {
+			thread[i] = items[n.idx]
+		}
+		return thread
+	}
+
+	var threads [][]CommentWithContext
+	for _, rIdx := range rootIdxs {
+		var nodes []threadedNode
+		collect(rIdx, 0, &nodes)
+		if len(nodes) > 0 {
+			threads = append(threads, buildThread(nodes))
+		}
+	}
+	for i := range items {
+		if visited[i] {
+			continue
+		}
+		var nodes []threadedNode
+		collect(i, 0, &nodes)
+		if len(nodes) > 0 {
+			threads = append(threads, buildThread(nodes))
+		}
+	}
+
+	sort.SliceStable(threads, func(i, j int) bool {
+		return commentLessByLocation(threads[i][0].Comment, threads[j][0].Comment)
+	})
+	return threads
+}
+
+func isThreadUnresolved(thread []CommentWithContext) bool {
+	for i := len(thread) - 1; i >= 0; i-- {
+		if thread[i].ThreadUnresolved != nil {
+			return *thread[i].ThreadUnresolved
+		}
+	}
+	latest := thread[len(thread)-1].Comment
+	return latest.Unresolved != nil && *latest.Unresolved
+}
+
+func sameCommentLocation(a, b gerrit.CommentInfo) bool {
+	if a.Path != b.Path || a.Line != b.Line || a.Side != b.Side {
+		return false
+	}
+	if a.Line > 0 {
+		return true
+	}
+	if (a.Range == nil) != (b.Range == nil) {
+		return false
+	}
+	if a.Range != nil && (a.Range.StartLine != b.Range.StartLine || a.Range.EndLine != b.Range.EndLine) {
+		return false
+	}
+	return true
+}
+
+func writeDiffContextPretty(b *strings.Builder, s Styler, ctx *gerrit.DiffContext, indent string) {
+	if !ctx.HasContent() {
+		return
+	}
+	fmt.Fprintf(b, "%s%s\n", indent, s.Dim("───────────────────"))
+	for _, l := range ctx.Before {
+		fmt.Fprintf(b, "%s%s\n", indent, s.Dim("  "+l))
+	}
+	if ctx.Line != "" {
+		fmt.Fprintf(b, "%s%s\n", indent, s.Green("> "+ctx.Line))
+	}
+	for _, l := range ctx.After {
+		fmt.Fprintf(b, "%s%s\n", indent, s.Dim("  "+l))
+	}
+	fmt.Fprintf(b, "%s%s\n", indent, s.Dim("───────────────────"))
+}
+
+// FormatCommentsPretty formats comments grouped into threads under each file
+// path, with patch_set, comment ID, thread resolution state, and diff context.
 func FormatCommentsPretty(s Styler, items []CommentWithContext) string {
 	if len(items) == 0 {
 		return "No comments found on this change"
@@ -224,64 +376,80 @@ func FormatCommentsPretty(s Styler, items []CommentWithContext) string {
 	}
 	fmt.Fprintf(&b, "Found %d comment%s:\n", len(items), plural)
 
+	threads := groupCommentItemsIntoThreads(items)
 	currentPath := ""
-	for _, item := range items {
-		c := item.Comment
-		if c.Path != currentPath {
-			currentPath = c.Path
+	for _, thread := range threads {
+		root := thread[0]
+		if root.Comment.Path != currentPath {
+			currentPath = root.Comment.Path
 			fmt.Fprintf(&b, "\n%s\n", s.Blue("═══ "+DisplayPath(currentPath)+" ═══"))
 		}
 
-		author := "Unknown"
-		if c.Author != nil {
-			author = c.Author.Label()
-		}
-		var meta []string
-		meta = append(meta, author)
-		if c.PatchSet > 0 {
-			meta = append(meta, fmt.Sprintf("PS%d", c.PatchSet))
-		}
-		if c.Updated != "" {
-			meta = append(meta, FormatDate(c.Updated))
-		}
-		if c.ID != "" {
-			meta = append(meta, "id:"+c.ID)
-		}
-		if c.InReplyTo != "" {
-			meta = append(meta, "reply-to:"+c.InReplyTo)
-		}
+		unresolved := isThreadUnresolved(thread)
+		for idx, item := range thread {
+			isReply := idx > 0
+			c := item.Comment
 
-		statusPrefix := ""
-		if c.Unresolved != nil && *c.Unresolved {
-			statusPrefix = s.Yellow("[UNRESOLVED]") + " "
-		}
-		fmt.Fprintf(&b, "\n%s%s\n", statusPrefix, s.Dim(strings.Join(meta, " • ")))
-
-		if c.Line > 0 {
-			sideSuffix := ""
-			if c.Side != "" {
-				sideSuffix = " (" + c.Side + ")"
+			author := "Unknown"
+			if c.Author != nil {
+				author = c.Author.Label()
 			}
-			fmt.Fprintf(&b, "%s\n", s.Dim(fmt.Sprintf("Line %d%s:", c.Line, sideSuffix)))
-			if item.Context.HasContent() {
-				fmt.Fprintf(&b, "%s\n", s.Dim("───────────────────"))
-				for _, l := range item.Context.Before {
-					fmt.Fprintf(&b, "%s\n", s.Dim("  "+l))
-				}
-				if item.Context.Line != "" {
-					fmt.Fprintf(&b, "%s\n", s.Green("> "+item.Context.Line))
-				}
-				for _, l := range item.Context.After {
-					fmt.Fprintf(&b, "%s\n", s.Dim("  "+l))
-				}
-				fmt.Fprintf(&b, "%s\n", s.Dim("───────────────────"))
+			var meta []string
+			meta = append(meta, author)
+			if c.PatchSet > 0 {
+				meta = append(meta, fmt.Sprintf("PS%d", c.PatchSet))
 			}
-		} else if c.Range != nil {
-			fmt.Fprintf(&b, "%s\n", s.Dim(fmt.Sprintf("Lines %d-%d:", c.Range.StartLine, c.Range.EndLine)))
-		}
+			if c.Updated != "" {
+				meta = append(meta, FormatDate(c.Updated))
+			}
+			if c.ID != "" {
+				meta = append(meta, "id:"+c.ID)
+			}
+			if c.InReplyTo != "" {
+				meta = append(meta, "reply-to:"+c.InReplyTo)
+			}
 
-		for _, line := range strings.Split(c.Message, "\n") {
-			fmt.Fprintf(&b, "  %s\n", line)
+			if isReply {
+				fmt.Fprintf(&b, "  ↳ %s\n", s.Dim(strings.Join(meta, " • ")))
+			} else {
+				statusPrefix := ""
+				if unresolved {
+					statusPrefix = s.Yellow("[UNRESOLVED]") + " "
+				} else if c.Unresolved != nil && *c.Unresolved {
+					statusPrefix = s.Dim("[RESOLVED]") + " "
+				}
+				fmt.Fprintf(&b, "\n%s%s\n", statusPrefix, s.Dim(strings.Join(meta, " • ")))
+			}
+
+			if !isReply || !sameCommentLocation(c, root.Comment) {
+				lineIndent := ""
+				if isReply {
+					lineIndent = "  "
+				}
+				if c.Line > 0 {
+					sideSuffix := ""
+					if c.Side != "" {
+						sideSuffix = " (" + c.Side + ")"
+					}
+					fmt.Fprintf(&b, "%s%s\n", lineIndent, s.Dim(fmt.Sprintf("Line %d%s:", c.Line, sideSuffix)))
+					writeDiffContextPretty(&b, s, item.Context, lineIndent)
+				} else if c.Range != nil {
+					sideSuffix := ""
+					if c.Side != "" {
+						sideSuffix = " (" + c.Side + ")"
+					}
+					fmt.Fprintf(&b, "%s%s\n", lineIndent, s.Dim(fmt.Sprintf("Lines %d-%d%s:", c.Range.StartLine, c.Range.EndLine, sideSuffix)))
+					writeDiffContextPretty(&b, s, item.Context, lineIndent)
+				}
+			}
+
+			msgIndent := "  "
+			if isReply {
+				msgIndent = "    "
+			}
+			for _, line := range strings.Split(c.Message, "\n") {
+				fmt.Fprintf(&b, "%s%s\n", msgIndent, line)
+			}
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
