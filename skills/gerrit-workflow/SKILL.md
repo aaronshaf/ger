@@ -31,26 +31,32 @@ ger show [change-id] [--no-diff] [--patchset <n>]
 ```
 Displays metadata (labels, submit requirements, attention set, hashtags, patchsets), diff, cross-patchset comments, and review activity via `/detail`. Auto-detects from `HEAD` commit if omitted.
 
-**View diffs, revisions, and relation chains:**
+**View diffs, file contents, revisions, and relation chains:**
 ```bash
 ger diff [change-id]
 ger diff [change-id] --base 2                 # inter-patchset diff across all files
 ger diff [change-id] --file src/api/client.go --base 2
 ger diff [change-id] --files-only [--base 2]
 ger diff [change-id] --patchset 2
+ger cat [change-id] src/api/client.go [--patchset 2] [--parent 1]
 ger revisions [change-id]                     # list all patchsets
 ger related [change-id]                       # relation chain & submitted_together
 ```
 
-**View comments (cross-patchset & threaded by default):**
+**View comments & drafts (cross-patchset & threaded by default):**
 ```bash
 ger comments [change-id]                 # all patchsets, grouped by thread
 ger comments [change-id] --unresolved    # thread-aware across patchsets (latest comment in in_reply_to chain has unresolved: true)
+ger comments [change-id] --ported        # comments ported by Gerrit onto target revision
 ger comments [change-id] --patchset 2    # filter to patchset 2
 ger comments [change-id] --current       # filter to current patchset only
 ger comments [change-id] --robot         # include robot/CI comments
 ger comments [change-id] --json          # raw Gerrit paths (/COMMIT_MSG, /PATCHSET_LEVEL) + patch_set + id
 ger comments [change-id] --xml
+ger drafts [change-id]                   # list unpublished drafts across patchsets
+ger drafts add [change-id] --file a.go --line 10 -m "Draft note"
+ger drafts delete <draft-id> [-c <change-id>]
+ger drafts publish [change-id] [-m "Publishing drafts"]
 ```
 
 **List changed files / reviewers:**
@@ -85,9 +91,9 @@ echo '[
 ```
 Pre-flight validates all `in_reply_to` IDs before sending any POSTs and groups review POSTs by target `patch_set`.
 
-**Atomic combined review (votes + message + batch comments + state):**
+**Atomic combined review (votes + message + batch comments + drafts + attention + state):**
 ```bash
-ger review [change-id] --code-review 2 --verified 1 -m "LGTM" [--notify none]
+ger review [change-id] --code-review 2 --verified 1 -m "LGTM" [--drafts keep|publish|publish-all|delete] [--omit-duplicates] [--notify none]
 echo '[{"in_reply_to":"37935b71_9e79a76c","message":"Done"}]' | ger review [change-id] --batch --ready -m "Addressed feedback"
 ```
 
@@ -121,8 +127,12 @@ ger restore [change-id]
 ger submit [change-id]
 ger set-wip [change-id] [-m "WIP"]
 ger set-ready [change-id] [-m "Ready for review"]
+ger private [change-id] [--remove] [-m "reason"]
 ger topic [change-id] [my-topic | --delete]
 ger rebase [change-id] [--base <ref>] [--allow-conflicts]
+ger revert [change-id] [-m "reason"] [--topic <topic>]
+ger move [change-id] --branch <dest> [-m "reason"] [--keep-votes]
+ger cherry-pick [change-id] --branch <dest> [--patchset <n>] [--keep-reviewers]
 ger retrigger [change-id]
 ger build-status [change-id] [--watch] [--interval 20] [--timeout 1800] [--exit-status]
 ger extract-url "build-summary-report" [change-id] | tail -1

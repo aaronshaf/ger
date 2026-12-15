@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -452,12 +453,15 @@ func newCherryCmd(env *Env) *cobra.Command {
 				return apperr.Wrap(apperr.KindGit, err, "Failed to fetch: %v", err)
 			}
 
-			cpArgs := []string{"cherry-pick"}
+			var cpArgs []string
+			if noVerify {
+				// git cherry-pick does not accept --no-verify; override core.hooksPath
+				// to bypass commit hooks cleanly.
+				cpArgs = append(cpArgs, "-c", "core.hooksPath="+os.DevNull)
+			}
+			cpArgs = append(cpArgs, "cherry-pick")
 			if noCommit {
 				cpArgs = append(cpArgs, "-n")
-			}
-			if noVerify {
-				cpArgs = append(cpArgs, "--no-verify")
 			}
 			cpArgs = append(cpArgs, "FETCH_HEAD")
 

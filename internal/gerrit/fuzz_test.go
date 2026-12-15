@@ -119,6 +119,7 @@ func FuzzConvertToUnifiedDiff(f *testing.F) {
 	f.Add([]byte("a"), []byte("b"), true, false)
 	f.Add([]byte(""), []byte(""), false, false)
 	f.Add([]byte("only-old"), []byte(""), false, true)
+	f.Add([]byte("--"), []byte("++"), false, false)
 	f.Fuzz(func(t *testing.T, aBytes, bBytes []byte, binary, skip bool) {
 		sec := DiffContentSection{}
 		for _, line := range strings.Split(string(aBytes), "\n") {
@@ -141,29 +142,23 @@ func FuzzConvertToUnifiedDiff(f *testing.F) {
 		}
 		diff := &FileDiffContent{Content: content, Binary: binary}
 		out := ConvertToUnifiedDiff(diff, "fuzz.go")
-		_ = out
-		if binary || skip {
+		if binary {
 			return
 		}
-		for _, line := range strings.Split(out, "\n") {
-			m := hunkHeaderRe.FindStringSubmatch(line)
+		allLines := strings.Split(out, "\n")
+		for idx := 0; idx < len(allLines); idx++ {
+			m := hunkHeaderRe.FindStringSubmatch(allLines[idx])
 			if m == nil {
 				continue
 			}
 			oldCount, _ := strconv.Atoi(m[2])
 			newCount, _ := strconv.Atoi(m[4])
-			// Count lines in following hunk until next @@ or end
 			var oldCtx, oldDel, newCtx, newAdd int
-			rest := strings.SplitN(out, line+"\n", 2)
-			if len(rest) < 2 {
-				continue
-			}
-			for _, hl := range strings.Split(rest[1], "\n") {
-				if strings.HasPrefix(hl, "@@ ") {
+			for j := idx + 1; j < len(allLines); j++ {
+				hl := allLines[j]
+				if hunkHeaderRe.MatchString(hl) {
+					idx = j - 1
 					break
-				}
-				if strings.HasPrefix(hl, "diff --git") || strings.HasPrefix(hl, "---") || strings.HasPrefix(hl, "+++") {
-					continue
 				}
 				if len(hl) == 0 {
 					continue
@@ -177,14 +172,17 @@ func FuzzConvertToUnifiedDiff(f *testing.F) {
 				case '+':
 					newAdd++
 				}
+				if j == len(allLines)-1 {
+					idx = j
+				}
 			}
 			wantOld := oldCtx + oldDel
 			wantNew := newCtx + newAdd
 			if wantOld != oldCount {
-				t.Errorf("hunk old count header %d != lines %d (ctx+del)", oldCount, wantOld)
+				t.Errorf("hunk old count header %d != lines %d (ctx+del)\n%s", oldCount, wantOld, out)
 			}
 			if wantNew != newCount {
-				t.Errorf("hunk new count header %d != lines %d (ctx+add)", newCount, wantNew)
+				t.Errorf("hunk new count header %d != lines %d (ctx+add)\n%s", newCount, wantNew, out)
 			}
 		}
 	})

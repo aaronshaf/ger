@@ -221,7 +221,7 @@ func HasCommitMsgHook(ctx context.Context, dir string) (bool, error) {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
-		return false, err
+		return false, apperr.Wrap(apperr.KindGit, err, "Failed to inspect commit-msg hook: %v", err)
 	}
 	if runtime.GOOS == "windows" {
 		return true, nil

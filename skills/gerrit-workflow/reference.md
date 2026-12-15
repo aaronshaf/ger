@@ -41,9 +41,11 @@ Most commands support:
 
 - `ger show [change-id] [--no-diff] [--patchset <n>] [--json|--xml]` — Show metadata (labels, submit requirements, attention set, hashtags, patchsets), diff, cross-patchset comments, and review messages via `/detail`. Auto-detects `HEAD` Change-Id when omitted.
 - `ger diff [change-id] [--file <path>] [--files-only] [--format unified|json|files] [--patchset <n>] [--base <ps>] [--json|--xml]` — Show change, file, or multi-file inter-patchset diff (`--base`).
+- `ger cat [change-id] <file> [--patchset <n>] [--parent <n>] [--json|--xml]` — Fetch raw file content at a patchset or parent commit.
 - `ger revisions [change-id] [--json|--xml]` — List all patchsets on a change.
 - `ger related [change-id] [--patchset <n>] [--json|--xml]` — Show relation chain (with `[OUTDATED]` patchset warnings) and `submitted_together` stack.
-- `ger comments [change-id] [--unresolved] [--patchset <n>] [--current] [--robot] [--json|--xml]` — Show threaded comments across all patchsets by default with `patch_set`, raw Gerrit paths (`/COMMIT_MSG`, `/PATCHSET_LEVEL`), and diff context. `--unresolved` walks `in_reply_to` chains across patchsets so a thread is unresolved iff the latest comment in that chain has `unresolved: true`.
+- `ger comments [change-id] [--unresolved] [--ported] [--patchset <n>] [--current] [--robot] [--json|--xml]` — Show threaded comments across all patchsets by default with `patch_set`, raw Gerrit paths (`/COMMIT_MSG`, `/PATCHSET_LEVEL`), and diff context. `--unresolved` walks `in_reply_to` chains across patchsets so a thread is unresolved iff the latest comment in that chain has `unresolved: true`. `--ported` fetches Gerrit's ported comments onto the target revision.
+- `ger drafts [change-id] [--json|--xml]` (`add`, `delete`, `publish`) — Manage unpublished draft comments across patchsets.
 - `ger files [change-id] [--patchset <n>] [--base <ps>] [--json|--xml]` — List changed files (excluding magic Gerrit paths).
 - `ger reviewers [change-id] [--json|--xml]` — List reviewers and label approvals on a change.
 
@@ -54,7 +56,7 @@ Most commands support:
   - Inline comment: `--file <path> --line <n> -m "text" [--unresolved]`.
   - Smart reply: `--reply-to <comment-id> -m "Done"` looks up `<comment-id>` across all patchsets without requiring `--file`/`--line`, preserves `/COMMIT_MSG` and `/PATCHSET_LEVEL`, inherits `line`/`range`/`side`, defaults `unresolved: false`, and posts to `/revisions/<parent.patch_set>/review`.
   - Batch mode (`--batch`): reads JSON array `[...]` or `{"message": "...", "comments": [...]}` from stdin. Supports `in_reply_to` entries (auto-resolving coordinates and defaulting `unresolved: false`), pre-flight validates all IDs before any POST, and groups POSTs by target `patch_set`.
-- `ger review [change-id] [-m <msg>] [--code-review <n>] [--verified <n>] [--label <name>=<val> | --label <name> <val>] [--batch] [--notify none|owner|owner_reviewers|all] [--ready|--wip] [--tag <tag>] [--json|--xml]` — Post an atomic review combining votes, message, state, and batch comments.
+- `ger review [change-id] [-m <msg>] [--code-review <n>] [--verified <n>] [--label <name>=<val> | --label <name> <val>] [--batch] [--drafts keep|publish|publish-all|delete] [--omit-duplicates] [--add-attention <user>] [--remove-attention <user>] [--ignore-attention-rules] [--notify none|owner|owner_reviewers|all] [--ready|--wip] [--tag <tag>] [--json|--xml]` — Post an atomic review combining votes, message, state, drafts, attention updates, and batch comments.
 - `ger vote [change-id] [--code-review <n>] [--verified <n>] [--label <name>=<val> | --label <name> <val>] [-m <msg>] [--json|--xml]` — Cast label votes.
 
 ## Listing & Searching
@@ -71,7 +73,11 @@ Most commands support:
 - `ger restore [change-id] [-m <msg>] [--json|--xml]`
 - `ger set-wip [change-id] [-m <msg>] [--json|--xml]`
 - `ger set-ready [change-id] [-m <msg>] [--json|--xml]`
+- `ger private [change-id] [--remove] [-m <msg>] [--json|--xml]`
 - `ger rebase [change-id] [--base <ref>] [--allow-conflicts] [--json|--xml]`
+- `ger revert [change-id] [-m <msg>] [--topic <topic>] [--notify ...] [--json|--xml]`
+- `ger move [change-id] --branch <dest> [-m <msg>] [--keep-votes] [--json|--xml]`
+- `ger cherry-pick [change-id] --branch <dest> [--patchset <n>] [--base <sha>] [--keep-reviewers] [--allow-conflicts] [--notify ...] [--json|--xml]`
 - `ger submit [change-id] [--json|--xml]`
 - `ger topic [change-id] [topic] [--delete] [--json|--xml]`
 - `ger hashtags [change-id] [--add <tag>...] [--remove <tag>...] [--json|--xml]`

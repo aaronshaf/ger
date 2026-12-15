@@ -161,9 +161,9 @@ func FormatDiffPretty(s Styler, diffContent string) string {
 			formatted = append(formatted, s.BoldBlue(line))
 		case strings.HasPrefix(line, "index "):
 			formatted = append(formatted, s.Dim(line))
-		case strings.HasPrefix(line, "---"):
+		case strings.HasPrefix(line, "--- "):
 			formatted = append(formatted, s.Red(line))
-		case strings.HasPrefix(line, "+++"):
+		case strings.HasPrefix(line, "+++ "):
 			formatted = append(formatted, s.Green(line))
 		case strings.HasPrefix(line, "@@"):
 			formatted = append(formatted, s.Cyan(line))

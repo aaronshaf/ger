@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.0
+
+### New commands
+
+- `ger drafts [change-id]` (`add`, `delete`, `publish`): List unpublished drafts across all patchsets, create inline or smart `--reply-to` drafts, delete drafts (with auto-resolved `patch_set`), and publish all drafts across all revisions via `PUBLISH_ALL_REVISIONS`.
+- `ger cat [change-id] <file>`: Fetch and print raw file contents at any patchset or parent commit (`--patchset`, `--parent`) without a local checkout.
+- `ger revert [change-id]`: Server-side revert of a merged change (`POST /a/changes/{id}/revert`).
+- `ger move [change-id] --branch <dest>`: Server-side move of an open change to another destination branch (`POST /a/changes/{id}/move`, with `--keep-votes`).
+- `ger cherry-pick [change-id] --branch <dest>`: Server-side Gerrit cherry-pick to another branch (`POST /a/changes/{id}/revisions/{rev}/cherrypick`, distinct from local `ger cherry`).
+- `ger private [change-id]` (`--remove`): Mark or unmark a change as private.
+
+### Improvements & fixes
+
+- **`ger comments --ported`:** Fetch comments ported by Gerrit onto the target revision (`GET /revisions/{rev}/ported_comments`) with diff context extracted from that revision.
+- **Expanded `ger review` controls:** Added `--drafts keep|publish|publish-all|delete`, `--omit-duplicates`, `--add-attention`, `--remove-attention`, and `--ignore-attention-rules`.
+- **Mergeability detection:** `ger show` renders `mergeable` status and `ger submit` inspects `GetMergeable` to report merge conflicts (including conflicting file paths).
+- **Bug fixes:** Fixed `ger cherry --no-verify` (using `-c core.hooksPath=<devnull>` instead of unsupported `git cherry-pick --no-verify`), fixed `ger files --json` emitting `null` instead of `[]` on empty changes, and wrapped `os.Stat` errors in `git.HasCommitMsgHook` with `KindGit` (exit code 1).
+- **Verification suite:** Added strict `encoding/xml` well-formedness & JSON contract tests across all CLI commands (including adversarial CDATA/control-char/UTF-8 payloads), 9 native Go `Fuzz*` targets, `Makefile` verification targets, and a 90% coverage gate in CI (total coverage >92%).
+
 ## 1.1.0
 
 ### New commands

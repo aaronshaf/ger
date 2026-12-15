@@ -175,6 +175,16 @@ func TestStrictXMLWellFormednessAcrossCommands(t *testing.T) {
 			{"failures", "", "", []string{"failures", "12345", "--xml"}},
 			{"analyze", "", "", []string{"analyze", "--xml"}},
 			{"trees", repoDir, "", []string{"trees", "--xml"}},
+			{"drafts", "", "", []string{"drafts", "12345", "--xml"}},
+			{"drafts add", "", "", []string{"drafts", "add", "12345", "--file", "src/cache.go", "--line", "5", "-m", "xml draft", "--xml"}},
+			{"drafts publish", "", "", []string{"drafts", "publish", "12345", "-m", "publishing", "--xml"}},
+			{"cat", "", "", []string{"cat", "12345", "src/cache.go", "--xml"}},
+			{"comments ported", "", "", []string{"comments", "12345", "--ported", "--xml"}},
+			{"private set", "", "", []string{"private", "12345", "-m", "hide", "--xml"}},
+			{"private remove", "", "", []string{"private", "12345", "--remove", "-m", "show", "--xml"}},
+			{"move", "", "", []string{"move", "12345", "--branch", "release", "--xml"}},
+			{"cherry-pick", "", "", []string{"cherry-pick", "12345", "--branch", "release", "--xml"}},
+			{"revert", "", "", []string{"revert", "12345", "-m", "reverting", "--xml"}},
 		}
 
 		for _, tc := range cases {

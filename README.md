@@ -49,20 +49,26 @@ Credentials are stored in `~/.ger/config.json` (mode `0600`) created by `ger set
 ## Common Commands
 
 ```bash
-# View change details, diffs, revisions, stacks, files, reviewers
+# View change details, diffs, files, file contents, revisions, stacks, reviewers
 ger show [change-id] [--no-diff] [--patchset <n>] [--json|--xml]
 ger diff [change-id] [--file <path>] [--files-only] [--patchset <n>] [--base <ps>] [--json|--xml]
+ger cat [change-id] <file> [--patchset <n>] [--parent <n>] [--json|--xml]
 ger revisions [change-id] [--json|--xml]
 ger related [change-id] [--patchset <n>] [--json|--xml]
 ger files [change-id] [--patchset <n>] [--base <ps>] [--json|--xml]
 ger reviewers [change-id] [--json|--xml]
 
-# View comments across all patchsets
+# View comments & drafts across all patchsets
 ger comments [change-id]                       # all patchsets, threaded
 ger comments [change-id] --unresolved          # thread-aware across patchsets
+ger comments [change-id] --ported              # comments ported onto target revision
 ger comments [change-id] --patchset 2          # specific patchset
 ger comments [change-id] --current             # current patchset only
 ger comments [change-id] --robot               # include robot/CI comments
+ger drafts [change-id]                         # list unpublished drafts
+ger drafts add [change-id] --file a.go --line 10 -m "Draft note"
+ger drafts delete <draft-id> [-c <change-id>]
+ger drafts publish [change-id] [-m "Publishing drafts"]
 
 # Post comments, replies, batch reviews, and atomic reviews
 ger comment [change-id] -m "LGTM"
@@ -71,7 +77,7 @@ ger comment [change-id] --file src/main.go --line 42 -m "Consider renaming"
 ger comment [change-id] --reply-to <comment-id> -m "Done"
 ger comment [change-id] --reply-to <comment-id> --unresolved -m "Follow-up?"
 echo '[{"in_reply_to":"<id>","message":"Done"},{"file":"a.go","line":10,"message":"Nit"}]' | ger comment [change-id] --batch
-ger review [change-id] --code-review 2 --verified 1 -m "LGTM" [--batch] [--notify none] [--ready|--wip]
+ger review [change-id] --code-review 2 --verified 1 -m "LGTM" [--batch] [--drafts keep|publish|publish-all|delete] [--omit-duplicates] [--notify none] [--ready|--wip]
 
 # Vote and manage change state, attention set, and hashtags
 ger vote [change-id] --code-review 2 --verified 1 -m "LGTM"
@@ -82,7 +88,11 @@ ger attention remove <user> [-c <change-id>] [-m "Done"]
 ger hashtags [change-id] [--add <tag>] [--remove <tag>]
 ger set-wip [change-id] [-m "WIP"]
 ger set-ready [change-id] [-m "Ready"]
+ger private [change-id] [--remove] [-m "reason"]
 ger rebase [change-id] [--base <ref>] [--allow-conflicts]
+ger revert [change-id] [-m "reason"] [--topic <topic>]
+ger move [change-id] --branch <dest> [-m "reason"] [--keep-votes]
+ger cherry-pick [change-id] --branch <dest> [--patchset <n>] [--keep-reviewers]
 ger submit [change-id]
 ger abandon [change-id] [-m "reason"]
 ger restore [change-id] [-m "reason"]

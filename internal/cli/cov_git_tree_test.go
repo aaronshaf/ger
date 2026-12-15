@@ -724,12 +724,16 @@ func TestCovGTCherry(t *testing.T) {
 			t.Errorf("staged files = %q, want b.txt", staged)
 		}
 	})
-	t.Run("no-verify fails because git cherry-pick rejects it", func(t *testing.T) {
+	t.Run("no-verify bypasses commit hooks", func(t *testing.T) {
 		r := covGTNewRepo(t, true)
-		res := runCLI(t, r.clone, "", "cherry", "12345/2", "--no-commit", "--no-verify")
-		res.wantCode(t, 1)
-		res.wantOut(t, "cherry-pick -n --no-verify FETCH_HEAD")
-		res.wantErr(t, "Cherry-pick failed")
+		// Install a failing commit-msg hook to prove --no-verify actually bypasses hooks.
+		hookPath := filepath.Join(r.clone, ".git", "hooks", "commit-msg")
+		if err := os.WriteFile(hookPath, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res := runCLI(t, r.clone, "", "cherry", "12345/2", "--no-verify")
+		res.wantCode(t, 0)
+		res.wantOut(t, "core.hooksPath=", "Cherry-picked change 12345 successfully")
 	})
 	t.Run("conflict fails", func(t *testing.T) {
 		r := covGTNewRepo(t, true)
