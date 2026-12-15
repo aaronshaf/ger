@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -398,6 +400,17 @@ func newSubmitCmd(env *Env) *cobra.Command {
 
 			if ch.Submittable != nil && !*ch.Submittable {
 				reasons := submitBlockReasons(ch)
+				if ch.Mergeable != nil && !*ch.Mergeable {
+					reasons = appendMergeConflictReasons(reasons, nil)
+				} else if ch.Status == "NEW" && ch.Mergeable == nil {
+					m, mergeErr := client.GetMergeable(cmd.Context(), changeID, "current")
+					if errors.Is(mergeErr, context.Canceled) {
+						return mergeErr
+					}
+					if mergeErr == nil && m != nil && !m.Mergeable {
+						reasons = appendMergeConflictReasons(reasons, m.Conflicts)
+					}
+				}
 
 				switch {
 				case jsonOut:
@@ -461,6 +474,14 @@ func newSubmitCmd(env *Env) *cobra.Command {
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "submit_result")
 	return cmd
+}
+
+func appendMergeConflictReasons(reasons []string, conflicts []string) []string {
+	reasons = append(reasons, "Change has merge conflicts")
+	for _, file := range conflicts {
+		reasons = append(reasons, "Conflict: "+file)
+	}
+	return reasons
 }
 
 func newTopicCmd(env *Env) *cobra.Command {

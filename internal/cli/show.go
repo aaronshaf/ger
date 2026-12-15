@@ -303,6 +303,13 @@ func renderShowPretty(env *Env, d showData) {
 			env.println("   Submittable: no")
 		}
 	}
+	if ch.Mergeable != nil {
+		if *ch.Mergeable {
+			env.println("   Mergeable: yes")
+		} else {
+			env.println("   Mergeable: no (merge conflict)")
+		}
+	}
 	if ch.UnresolvedCommentCount != nil {
 		env.printf("   Unresolved comments: %d\n", *ch.UnresolvedCommentCount)
 	}
@@ -497,6 +504,9 @@ func renderShowJSON(env *Env, d showData) {
 	}
 	if ch.Submittable != nil {
 		changeMap["submittable"] = *ch.Submittable
+	}
+	if ch.Mergeable != nil {
+		changeMap["mergeable"] = *ch.Mergeable
 	}
 	if ch.UnresolvedCommentCount != nil {
 		changeMap["unresolved_comment_count"] = *ch.UnresolvedCommentCount
@@ -720,6 +730,9 @@ func renderShowXML(env *Env, d showData) {
 	fmt.Fprintf(&b, "    <is_private>%t</is_private>\n", ch.IsPrivate)
 	if ch.Submittable != nil {
 		fmt.Fprintf(&b, "    <submittable>%t</submittable>\n", *ch.Submittable)
+	}
+	if ch.Mergeable != nil {
+		fmt.Fprintf(&b, "    <mergeable>%t</mergeable>\n", *ch.Mergeable)
 	}
 	if ch.UnresolvedCommentCount != nil {
 		fmt.Fprintf(&b, "    <unresolved_comment_count>%d</unresolved_comment_count>\n", *ch.UnresolvedCommentCount)
