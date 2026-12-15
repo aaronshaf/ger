@@ -239,6 +239,14 @@ func StripXSSI(data []byte) []byte {
 }
 
 func (c *Client) doRaw(ctx context.Context, method, path string, bodyBytes []byte, authenticated bool, limit int64) ([]byte, error) {
+	ct := ""
+	if bodyBytes != nil {
+		ct = "application/json"
+	}
+	return c.doRawWithContentType(ctx, method, path, ct, bodyBytes, authenticated, limit)
+}
+
+func (c *Client) doRawWithContentType(ctx context.Context, method, path, contentType string, bodyBytes []byte, authenticated bool, limit int64) ([]byte, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
@@ -264,8 +272,8 @@ func (c *Client) doRaw(ctx context.Context, method, path string, bodyBytes []byt
 			req.Header.Set("Authorization", c.authHeader)
 		}
 		req.Header.Set("User-Agent", c.userAgent)
-		if bodyBytes != nil {
-			req.Header.Set("Content-Type", "application/json")
+		if bodyBytes != nil && contentType != "" {
+			req.Header.Set("Content-Type", contentType)
 		}
 		httpClient := c.http
 		if method != http.MethodGet {
@@ -350,6 +358,38 @@ func httpStatusError(status int, body []byte, fullURL string) error {
 		URL:        fullURL,
 		StatusCode: status,
 	}
+}
+
+// DoRawAPI sends an arbitrary HTTP request to Gerrit and returns the raw
+// response body (with XSSI prefix untouched when stripXSSI is false).
+// Authenticated requests automatically prefix path with /a/ if not already present.
+func (c *Client) DoRawAPI(ctx context.Context, method, path, contentType string, body []byte, authenticated bool) ([]byte, error) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if authenticated && !strings.HasPrefix(path, "/a/") && path != "/a" {
+		path = "/a" + path
+	}
+	if body != nil && contentType == "" {
+		contentType = "application/json"
+	}
+	return c.doRawWithContentType(ctx, method, path, contentType, body, authenticated, c.maxText)
+}
+
+// DoJSON sends an authenticated JSON request to a Gerrit REST path and decodes
+// the XSSI-stripped JSON response into out (when non-nil).
+func (c *Client) DoJSON(ctx context.Context, method, path string, payload any, out any) error {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if !strings.HasPrefix(path, "/a/") && path != "/a" {
+		path = "/a" + path
+	}
+	return c.doJSON(ctx, strings.ToUpper(strings.TrimSpace(method)), path, payload, out)
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, payload any, out any) error {
