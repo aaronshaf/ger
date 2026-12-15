@@ -137,7 +137,7 @@ func TestCov95CommitMsgHookEdges(t *testing.T) {
 		t.Error("hook not overwritten")
 	}
 
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		_ = os.Chmod(hookPath, 0o444)
 		t.Cleanup(func() { _ = os.Chmod(hookPath, 0o755) })
 		_, err = WriteCommitMsgHook(ctx, repo, "#!/bin/sh\necho nope\n")

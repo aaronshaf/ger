@@ -288,10 +288,13 @@ func TestCompiledBinaryE2E(t *testing.T) {
 				select {
 				case line, ok := <-firstLine:
 					if !ok || !strings.Contains(line, `"state":"running"`) {
+						_ = cmd.Process.Kill()
+						_ = cmd.Wait()
 						t.Fatalf("unexpected first watch line: ok=%v line=%q stderr=%s", ok, line, stderr.String())
 					}
 				case <-time.After(5 * time.Second):
 					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
 					t.Fatalf("timed out waiting for watch initial output; stderr=%s", stderr.String())
 				}
 

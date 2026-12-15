@@ -211,37 +211,37 @@ func TestHostileHTTPResponsesPressure(t *testing.T) {
 	})
 
 	t.Run("oversized JSON and text responses rejected early", func(t *testing.T) {
-		var jsonBytesSent, textBytesSent atomic.Int64
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			chunk := strings.Repeat("A", 512)
-			if strings.HasSuffix(r.URL.Path, "/patch") {
-				for range 200 { // 100KB
-					n, err := w.Write([]byte(chunk))
-					textBytesSent.Add(int64(n))
-					if err != nil {
-						return
-					}
-					if f, ok := w.(http.Flusher); ok {
-						f.Flush()
-					}
-				}
-				return
+		var jsonBytesRead, textBytesRead atomic.Int64
+		// Use a custom RoundTripper backed by a counting reader over a 1MB
+		// stream so early termination is deterministic regardless of OS TCP
+		// socket buffer sizes.
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var body string
+			var counter *atomic.Int64
+			if strings.HasSuffix(req.URL.Path, "/patch") {
+				body = strings.Repeat("A", 1<<20)
+				counter = &textBytesRead
+			} else {
+				body = ")]}'\n{\"subject\":\"" + strings.Repeat("A", 1<<20) + "\"}"
+				counter = &jsonBytesRead
 			}
-			_, _ = w.Write([]byte(")]}'\n{\"subject\":\""))
-			for range 200 { // 100KB
-				n, err := w.Write([]byte(chunk))
-				jsonBytesSent.Add(int64(n))
-				if err != nil {
-					return
-				}
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
-				}
+			r := strings.NewReader(body)
+			rc := &countingReadCloser{
+				read: func(p []byte) (int, error) {
+					n, err := r.Read(p)
+					counter.Add(int64(n))
+					return n, err
+				},
 			}
-		}))
-		defer srv.Close()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       rc,
+				Request:    req,
+			}, nil
+		})
 
-		c := NewClientWith(srv.URL, "Basic x", nil)
+		c := NewClientWith("https://gerrit.example.test", "Basic x", rt)
 		c.maxJSON = 1024
 		c.maxText = 1024
 		c.retries = 0
@@ -251,8 +251,8 @@ func TestHostileHTTPResponsesPressure(t *testing.T) {
 		if !ok || ae.Kind != apperr.KindNetwork || !strings.Contains(ae.Message, "exceeds") {
 			t.Fatalf("oversized JSON: got err=%v", err)
 		}
-		if sent := jsonBytesSent.Load(); sent >= 100*1024 {
-			t.Errorf("oversized JSON read too much body: server wrote %d bytes", sent)
+		if read := jsonBytesRead.Load(); read > 1025 {
+			t.Errorf("oversized JSON read %d bytes, want <= 1025", read)
 		}
 
 		_, err = c.GetPatch(ctx, "12345", "current")
@@ -260,8 +260,8 @@ func TestHostileHTTPResponsesPressure(t *testing.T) {
 		if !ok || ae.Kind != apperr.KindNetwork || !strings.Contains(ae.Message, "exceeds") {
 			t.Fatalf("oversized text: got err=%v", err)
 		}
-		if sent := textBytesSent.Load(); sent >= 100*1024 {
-			t.Errorf("oversized text read too much body: server wrote %d bytes", sent)
+		if read := textBytesRead.Load(); read > 1025 {
+			t.Errorf("oversized text read %d bytes, want <= 1025", read)
 		}
 	})
 
@@ -747,3 +747,10 @@ func TestAlgorithmicScalePressure(t *testing.T) {
 		}
 	})
 }
+
+type countingReadCloser struct {
+	read func([]byte) (int, error)
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) { return c.read(p) }
+func (c *countingReadCloser) Close() error               { return nil }

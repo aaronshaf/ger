@@ -9,10 +9,24 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "ger-config-test-home-*")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("HOME", tmp)
+	_ = os.Setenv("USERPROFILE", tmp)
+	_ = os.Setenv("GER_CONFIG_DIR", filepath.Join(tmp, ".ger"))
+	code := m.Run()
+	_ = os.RemoveAll(tmp)
+	os.Exit(code)
+}
+
 func isolateEnv(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("GER_CONFIG_DIR", "")
 	t.Setenv("GERRIT_HOST", "")
 	t.Setenv("GERRIT_USERNAME", "")

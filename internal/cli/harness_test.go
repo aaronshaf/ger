@@ -19,6 +19,25 @@ type cliResult struct {
 	code   int
 }
 
+func TestMain(m *testing.M) {
+	// Guarantee no test in internal/cli can ever read or overwrite the real
+	// developer's ~/.ger/config.json, even if a test forgets setupTestServer.
+	tmp, err := os.MkdirTemp("", "ger-cli-test-home-*")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("HOME", tmp)
+	_ = os.Setenv("USERPROFILE", tmp)
+	_ = os.Setenv("GER_CONFIG_DIR", filepath.Join(tmp, ".ger"))
+	_ = os.Setenv("GERRIT_HOST", "")
+	_ = os.Setenv("GERRIT_USERNAME", "")
+	_ = os.Setenv("GERRIT_PASSWORD", "")
+	_ = os.Setenv("GERRIT_RETRIGGER_COMMENT", "")
+	code := m.Run()
+	_ = os.RemoveAll(tmp)
+	os.Exit(code)
+}
+
 func setupTestServer(t *testing.T) (*fakegerrit.Server, string) {
 	t.Helper()
 	srv := fakegerrit.New()
@@ -26,11 +45,13 @@ func setupTestServer(t *testing.T) (*fakegerrit.Server, string) {
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("GER_CONFIG_DIR", "")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("GERRIT_HOST", "")
 	t.Setenv("GERRIT_USERNAME", "")
 	t.Setenv("GERRIT_PASSWORD", "")
+	t.Setenv("GERRIT_RETRIGGER_COMMENT", "")
 
 	gerDir := filepath.Join(home, ".ger")
 	if err := os.MkdirAll(gerDir, 0o700); err != nil {

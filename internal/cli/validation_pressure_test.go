@@ -209,6 +209,17 @@ func TestCredentialNonLeakageAudit(t *testing.T) {
 			}
 		})
 	}
+
+	// Credentials embedded in GERRIT_HOST must never leak via validation errors.
+	t.Run("embedded_credentials_in_host", func(t *testing.T) {
+		for _, m := range modes {
+			setupMode(t, false, "https://alice:"+secret+"@gerrit.example.test")
+			args := append([]string{"show", "12345"}, m.flags...)
+			res := runCLI(t, nonRepoDir, "", args...)
+			assertNoSecretLeak(t, res, secret, secretB64, basicB64)
+			res.wantCode(t, apperr.ExitConfig)
+		}
+	})
 }
 
 func TestAdversarialInputAndBoundaryValidationMatrix(t *testing.T) {
@@ -254,6 +265,7 @@ func TestAdversarialInputAndBoundaryValidationMatrix(t *testing.T) {
 		}
 
 		// Path traversal string "../escape" must be safely URL-escaped (never traversing segments).
+		reqsBefore := len(srv.GetRequests())
 		rEscCat := runCLI(t, "", "", "cat", "12345", "../escape", "--json")
 		rEscCat.wantCode(t, apperr.ExitNotFound)
 		assertValidJSONError(t, rEscCat.stdout)
@@ -261,6 +273,20 @@ func TestAdversarialInputAndBoundaryValidationMatrix(t *testing.T) {
 		rEscDiff := runCLI(t, "", "", "diff", "12345", "--file", "../escape", "--xml")
 		rEscDiff.wantCode(t, apperr.ExitNotFound)
 		assertValidXMLError(t, rEscDiff.stdout)
+
+		var sawEscCat, sawEscDiff bool
+		for _, req := range srv.GetRequests()[reqsBefore:] {
+			if req.Path == "/a/changes/12345/revisions/current/files/../escape/content" {
+				sawEscCat = true
+			}
+			if req.Path == "/a/changes/12345/revisions/current/files/../escape/diff" {
+				sawEscDiff = true
+			}
+		}
+		if !sawEscCat || !sawEscDiff {
+			t.Errorf("expected non-traversed /files/../escape requests (cat=%v diff=%v), got %+v",
+				sawEscCat, sawEscDiff, srv.GetRequests()[reqsBefore:])
+		}
 
 		rEscComment := runCLI(t, "", "", "comment", "12345", "--file", "../escape", "--line", "1", "-m", "escape check", "--json")
 		rEscComment.wantCode(t, apperr.ExitOK)
@@ -327,6 +353,7 @@ func TestAdversarialInputAndBoundaryValidationMatrix(t *testing.T) {
 		}
 
 		// --limit -1 falls back cleanly to default limit (25) rather than panicking or sending n=-1.
+		reqsBeforeLimit := len(srv.GetRequests())
 		for _, cmdArgs := range [][]string{
 			{"list", "--limit", "-1", "--json"},
 			{"search", "owner:alice", "--limit", "-1", "--json"},
@@ -334,6 +361,11 @@ func TestAdversarialInputAndBoundaryValidationMatrix(t *testing.T) {
 		} {
 			r := runCLI(t, "", "", cmdArgs...)
 			r.wantCode(t, apperr.ExitOK)
+		}
+		for _, req := range srv.GetRequests()[reqsBeforeLimit:] {
+			if strings.Contains(req.Query, "n=-1") {
+				t.Errorf("negative limit leaked into request query: %+v", req)
+			}
 		}
 
 		// build-status clamps --interval -1 and --timeout 0 safely.

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/aaronshaf/ger/internal/apperr"
 )
@@ -44,12 +45,21 @@ func NormalizeHost(raw string) string {
 	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
 		s = "https://" + s
 	}
-	return strings.TrimRight(s, "/")
+	for {
+		next := strings.TrimRight(strings.TrimSpace(s), "/")
+		if next == s {
+			return s
+		}
+		s = next
+	}
 }
 
 // ValidateHost verifies that raw is a valid http(s) URL with a host and no
-// embedded credentials, query, or fragment.
+// embedded credentials, whitespace, query, or fragment.
 func ValidateHost(raw string) error {
+	if strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
+		return apperr.New(apperr.KindConfig, "Invalid Gerrit host URL %q: whitespace is not allowed", redactURL(raw))
+	}
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aaronshaf/ger/internal/apperr"
 	"github.com/aaronshaf/ger/internal/gerrit"
 	"github.com/spf13/cobra"
 )
@@ -59,13 +60,43 @@ func TestCov95PureEdgeHelpers(t *testing.T) {
 			t.Errorf("parseReviewLabels accepted %q", raw)
 		}
 	}
-	for _, acc := range []gerrit.AccountInfo{{Name: "N"}, {Username: "u"}, {Email: "e"}, {}} {
-		_ = attentionSortLabel(attentionRow{key: "fallback", account: acc})
+	for _, tc := range []struct {
+		acc  gerrit.AccountInfo
+		want string
+	}{
+		{gerrit.AccountInfo{Name: "N"}, "N"},
+		{gerrit.AccountInfo{Username: "U"}, "U"},
+		{gerrit.AccountInfo{Email: "E@example.com"}, "E@example.com"},
+		{gerrit.AccountInfo{}, "fallback"},
+	} {
+		if got := attentionSortLabel(attentionRow{key: "fallback", account: tc.acc}); got != tc.want {
+			t.Errorf("attentionSortLabel(%+v) = %q, want %q", tc.acc, got, tc.want)
+		}
 	}
-	_ = sortAttentionEntries(map[string]gerrit.AttentionSetEntry{"k": {Reason: "r"}})
+	sortedRows := sortAttentionEntries(map[string]gerrit.AttentionSetEntry{
+		"b": {Reason: "second", Account: gerrit.AccountInfo{Name: "Zed"}},
+		"a": {Reason: "first", Account: gerrit.AccountInfo{Name: "Amy"}},
+	})
+	if len(sortedRows) != 2 || sortedRows[0].key != "a" || sortedRows[1].key != "b" {
+		t.Fatalf("sortAttentionEntries = %+v, want [a b]", sortedRows)
+	}
 }
 
 func TestCov95APIErrorFormats(t *testing.T) {
+	checkEnvelope := func(t *testing.T, mode string, r cliResult) {
+		t.Helper()
+		r.wantCode(t, apperr.ExitNetwork)
+		switch mode {
+		case "--json":
+			assertValidJSONError(t, r.stdout)
+		case "--xml":
+			assertValidXMLError(t, r.stdout)
+		default:
+			if strings.TrimSpace(r.stderr) == "" {
+				t.Errorf("expected stderr error message, got empty")
+			}
+		}
+	}
 	for _, mode := range []string{"", "--json", "--xml"} {
 		t.Run("drafts "+mode, func(t *testing.T) {
 			srv, _ := setupTestServer(t)
@@ -74,10 +105,7 @@ func TestCov95APIErrorFormats(t *testing.T) {
 			if mode != "" {
 				args = append(args, mode)
 			}
-			r := runCLI(t, "", "", args...)
-			if r.code == 0 {
-				t.Fatalf("expected API failure, got %q", r.stdout)
-			}
+			checkEnvelope(t, mode, runCLI(t, "", "", args...))
 		})
 		t.Run("attention "+mode, func(t *testing.T) {
 			srv, _ := setupTestServer(t)
@@ -86,10 +114,7 @@ func TestCov95APIErrorFormats(t *testing.T) {
 			if mode != "" {
 				args = append(args, mode)
 			}
-			r := runCLI(t, "", "", args...)
-			if r.code == 0 {
-				t.Fatalf("expected API failure, got %q", r.stdout)
-			}
+			checkEnvelope(t, mode, runCLI(t, "", "", args...))
 		})
 	}
 }

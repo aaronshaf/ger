@@ -114,11 +114,9 @@ func TestCov95StylerTerminalBranches(t *testing.T) {
 		t.Error("pipe write end should not be a tty")
 	}
 	var buf bytes.Buffer
-	if IsTerminal(cov95Unwrap{inner: cov95FdWriter{fd: 1}}) {
-		// stdin fd 1 may be tty in CI; only assert unwrap path ran without panic
-	}
+	_ = IsTerminal(cov95Unwrap{inner: cov95FdWriter{fd: 1}})
 	if IsTerminal(cov95Unwrap{inner: &buf}) {
-		// expected false
+		t.Error("wrapped bytes.Buffer must not be reported as terminal")
 	}
 	t.Setenv("NO_COLOR", "")
 	_ = NewStyler(&buf)
@@ -163,12 +161,13 @@ func TestCov95SanitizeXMLAndFormatDiff(t *testing.T) {
 		t.Errorf("default diff branch:\n%s", misc)
 	}
 
-	past9w := time.Now().UTC().Add(-65 * 24 * time.Hour).Format("2006-01-02 15:04:05")
-	if ago := TimeAgo(past9w); !strings.Contains(ago, "202") && !strings.HasSuffix(ago, "ago") {
-		t.Errorf("long ago weeks branch: %q", ago)
+	past3w := time.Now().UTC().Add(-21 * 24 * time.Hour).Format("2006-01-02 15:04:05")
+	if ago := TimeAgo(past3w); ago != "3w ago" {
+		t.Errorf("TimeAgo(3 weeks) = %q, want %q", ago, "3w ago")
 	}
-	oldWeeks := time.Now().UTC().Add(-70 * 24 * time.Hour).Format("2006-01-02 15:04:05")
-	if got := TimeAgo(oldWeeks); !strings.HasPrefix(got, "20") {
-		t.Errorf("TimeAgo beyond weeks window: got %q", got)
+	oldDate := time.Now().UTC().Add(-70 * 24 * time.Hour)
+	wantOld := oldDate.Format("2006-01-02")
+	if got := TimeAgo(oldDate.Format("2006-01-02 15:04:05")); got != wantOld {
+		t.Errorf("TimeAgo beyond weeks window = %q, want %q", got, wantOld)
 	}
 }

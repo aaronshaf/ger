@@ -41,7 +41,7 @@ fuzz:
 
 pressure:
 	go test -race -count=1 -v -run='Pressure' ./internal/gerrit
-	go test -race -count=1 -v -run='Pressure|Credential|Concurrent|Contract|StrictXML|StrictJSON|ExitCode' ./internal/cli
+	go test -race -count=1 -v -run='Pressure|Adversarial|Credential|Concurrent|Contract|StrictXML|StrictJSON|ExitCode' ./internal/cli
 	go test -race -count=1 -v ./cmd/ger
 
 lint:

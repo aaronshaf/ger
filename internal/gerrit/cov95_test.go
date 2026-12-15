@@ -102,19 +102,23 @@ func TestCov95DoRawRetryAndLimits(t *testing.T) {
 	})
 
 	t.Run("deadline exceeded while retrying", func(t *testing.T) {
+		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
 		defer srv.Close()
 		c := NewClientWith(srv.URL, "Basic x", nil)
 		c.retries = 2
 		c.retryBase = time.Hour
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
-		time.Sleep(5 * time.Millisecond)
 		_, err := c.doRaw(ctx, http.MethodGet, "/a/x", nil, true, 1024)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("want context.DeadlineExceeded, got %v", err)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("expected 1 server hit before retry sleep timed out, got %d", hits.Load())
 		}
 	})
 
@@ -125,7 +129,7 @@ func TestCov95DoRawRetryAndLimits(t *testing.T) {
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
-			time.Sleep(200 * time.Millisecond)
+			<-r.Context().Done()
 		}))
 		defer srv.Close()
 		c := NewClientWith(srv.URL, "Basic x", nil)
@@ -240,7 +244,7 @@ null`))
 	if err := c.PostReviewToRevision(ctx, "1", "", ReviewInput{Message: "LGTM"}); err != nil {
 		t.Fatalf("PostReviewToRevision: %v", err)
 	}
-	if files, err := c.GetFilesWithBase(ctx, "1", "current", "1"); err != nil || files["f.go"].Status == "D" {
+	if files, err := c.GetFilesWithBase(ctx, "1", "current", "1"); err != nil || files["f.go"].Status != "M" {
 		t.Fatalf("GetFilesWithBase: %+v %v", files, err)
 	}
 }

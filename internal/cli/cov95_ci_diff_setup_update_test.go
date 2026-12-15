@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,19 @@ func cov95Run(t *testing.T, ctx context.Context, env *Env, args ...string) cliRe
 }
 
 func cov95NoSleep(context.Context, time.Duration) error { return nil }
+
+func cov95IsolateConfigEnv(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GER_CONFIG_DIR", "")
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("GERRIT_HOST", "")
+	t.Setenv("GERRIT_USERNAME", "")
+	t.Setenv("GERRIT_PASSWORD", "")
+	t.Setenv("GERRIT_RETRIGGER_COMMENT", "")
+}
 
 func cov95WriteConfig(t *testing.T, host, retrigger string) {
 	t.Helper()
@@ -143,6 +157,9 @@ func cov95ReleaseServer(t *testing.T, status int, body string) (*httptest.Server
 
 func cov95FakeGo(t *testing.T, exitCode int) (bin, argsFile string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fixture is Unix-only")
+	}
 	dir := t.TempDir()
 	bin = filepath.Join(dir, "fake-go")
 	argsFile = filepath.Join(dir, "args.txt")
@@ -303,13 +320,13 @@ func TestCov95UpdateCommand(t *testing.T) {
 			r.wantOut(t, tc.wantOut...)
 			r.wantErr(t, tc.wantErr...)
 
+			hits.mu.Lock()
+			gotHits, gotUA := hits.hits, hits.ua
+			hits.mu.Unlock()
+			if gotHits != tc.wantHits {
+				t.Errorf("release server hits = %d, want %d", gotHits, tc.wantHits)
+			}
 			if tc.wantHits > 0 {
-				hits.mu.Lock()
-				gotHits, gotUA := hits.hits, hits.ua
-				hits.mu.Unlock()
-				if gotHits != tc.wantHits {
-					t.Errorf("release server hits = %d, want %d", gotHits, tc.wantHits)
-				}
 				if want := "ger/" + tc.version; gotUA != want {
 					t.Errorf("User-Agent = %q, want %q", gotUA, want)
 				}
@@ -742,23 +759,21 @@ func TestCov95RetriggerPrompt(t *testing.T) {
 	})
 
 	t.Run("unwritable config dir on save", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root ignores directory permissions")
-		}
 		srv, _ := setupTestServer(t)
-		cov95WriteConfig(t, srv.URL, "")
-		dir, err := config.Dir()
-		if err != nil {
+		blocker := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		// Read credentials from env vars so config.Read succeeds, then point
+		// GER_CONFIG_DIR at a regular file so config.Write fails on every OS.
+		t.Setenv("GER_CONFIG_DIR", blocker)
+		t.Setenv("GERRIT_HOST", srv.URL)
+		t.Setenv("GERRIT_USERNAME", fakegerrit.Username)
+		t.Setenv("GERRIT_PASSWORD", fakegerrit.Password)
 
 		r := runCLI(t, "", "comment\n", "retrigger", "12345")
 		r.wantCode(t, 2)
-		r.wantErr(t, "Failed to write config file")
+		r.wantErr(t, "Failed to")
 		if n := len(srv.GetPostedReviews()); n != 0 {
 			t.Errorf("posted %d reviews after failed save, want 0", n)
 		}
@@ -953,6 +968,7 @@ func TestCov95BuildStatusWatch(t *testing.T) {
 
 func TestCov95BuildStatusOneShotAndErrors(t *testing.T) {
 	t.Run("one-shot failure with exit-status exits 1", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, _ := cov95Scripted(t, func(int) (int, any) {
 			return 200, cov95Msgs(cov95BuildStarted, cov95Verdict("m2", "Verified-1"))
 		})
@@ -963,6 +979,7 @@ func TestCov95BuildStatusOneShotAndErrors(t *testing.T) {
 	})
 
 	t.Run("one-shot running with exit-status exits 0", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, _ := cov95Scripted(t, func(int) (int, any) {
 			return 200, cov95Msgs(cov95BuildStarted)
 		})
@@ -973,6 +990,7 @@ func TestCov95BuildStatusOneShotAndErrors(t *testing.T) {
 	})
 
 	t.Run("one-shot not_found", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, _ := cov95Scripted(t, func(int) (int, any) { return http.StatusNotFound, nil })
 		cov95WriteConfig(t, srv.URL, "")
 		r := cov95Run(t, context.Background(), &Env{}, "build-status", "12345")
@@ -981,6 +999,7 @@ func TestCov95BuildStatusOneShotAndErrors(t *testing.T) {
 	})
 
 	t.Run("API error in one-shot mode exits 3", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, _ := cov95Scripted(t, func(int) (int, any) { return http.StatusInternalServerError, nil })
 		cov95WriteConfig(t, srv.URL, "")
 		r := cov95Run(t, context.Background(), &Env{}, "build-status", "12345")
@@ -989,6 +1008,7 @@ func TestCov95BuildStatusOneShotAndErrors(t *testing.T) {
 	})
 
 	t.Run("API error in watch mode exits 3", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, _ := cov95Scripted(t, func(int) (int, any) { return http.StatusInternalServerError, nil })
 		cov95WriteConfig(t, srv.URL, "")
 		r := cov95Run(t, context.Background(), &Env{Sleep: cov95NoSleep}, "build-status", "12345", "--watch")
@@ -997,6 +1017,7 @@ func TestCov95BuildStatusOneShotAndErrors(t *testing.T) {
 	})
 
 	t.Run("canceled context during one-shot fetch exits 130", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, _ := cov95Scripted(t, func(int) (int, any) { return 200, cov95Msgs() })
 		cov95WriteConfig(t, srv.URL, "")
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1663,6 +1684,7 @@ func TestCov95UnknownCommandIsUsageError(t *testing.T) {
 
 func TestCov95BuildStatusCancellation(t *testing.T) {
 	t.Run("context canceled during sleep stops the next fetch", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, calls := cov95Scripted(t, func(int) (int, any) {
 			return 200, cov95Msgs(cov95BuildStarted)
 		})
@@ -1684,6 +1706,7 @@ func TestCov95BuildStatusCancellation(t *testing.T) {
 	})
 
 	t.Run("sleep canceled after failure", func(t *testing.T) {
+		cov95IsolateConfigEnv(t)
 		srv, _ := cov95Scripted(t, func(int) (int, any) {
 			return 200, cov95Msgs(cov95BuildStarted, cov95Verdict("m2", "Verified-1"))
 		})

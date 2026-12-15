@@ -398,6 +398,11 @@ func TestCovAddRemoveReviewerPartialAndValidation(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GER_CONFIG_DIR", "")
+	t.Setenv("GERRIT_HOST", "")
+	t.Setenv("GERRIT_USERNAME", "")
+	t.Setenv("GERRIT_PASSWORD", "")
 	writeTestConfig(t, home, ts.URL)
 
 	pretty := runCLI(t, "", "", "add-reviewer", "good-one", "bad-one", "-c", "12345")
@@ -915,6 +920,11 @@ func TestCovStateWhenChangeDetailMissing(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GER_CONFIG_DIR", "")
+	t.Setenv("GERRIT_HOST", "")
+	t.Setenv("GERRIT_USERNAME", "")
+	t.Setenv("GERRIT_PASSWORD", "")
 	writeTestConfig(t, home, ts.URL)
 
 	runCLI(t, "", "", "abandon", "42", "--json").wantOut(t, `"change_id": "42"`)

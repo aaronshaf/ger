@@ -67,6 +67,9 @@ func TestCov95WriteRenameFailureAndRewrite(t *testing.T) {
 func TestCov95WriteDirResolutionError(t *testing.T) {
 	isolateEnv(t)
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("HOMEDRIVE", "")
+	t.Setenv("HOMEPATH", "")
 	t.Setenv("GER_CONFIG_DIR", "")
 	cfg := &Config{Host: "https://gerrit.example.com", Username: "alice", Password: "pw"}
 	err := Write(cfg)
@@ -108,6 +111,8 @@ func FuzzValidateHost(f *testing.F) {
 	f.Add("https://gerrit.example.com")
 	f.Add("not a url")
 	f.Add("https://alice:secret@gerrit.example.com")
+	f.Add("https://a/ ")
+	f.Add("a/ /")
 	f.Fuzz(func(t *testing.T, raw string) {
 		_ = ValidateHost(raw)
 	})
@@ -116,6 +121,8 @@ func FuzzValidateHost(f *testing.F) {
 func FuzzNormalizeHost(f *testing.F) {
 	f.Add("gerrit.example.com")
 	f.Add("https://gerrit.example.com/path?q=1")
+	f.Add("a/ /")
+	f.Add("https://example.com/r /")
 	f.Fuzz(func(t *testing.T, raw string) {
 		first := NormalizeHost(raw)
 		second := NormalizeHost(first)
