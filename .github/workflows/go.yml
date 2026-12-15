@@ -17,7 +17,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,16 +26,21 @@ jobs:
       - run: go mod tidy -diff
       - run: go vet ./...
       - run: go test -race -count=1 -coverprofile=coverage.out ./...
-      - name: Enforce minimum coverage (90%)
+      - name: Enforce minimum coverage (95%)
         run: |
           grep -v -E '^github\.com/aaronshaf/ger/(cmd/ger|internal/fakegerrit)/' coverage.out > coverage-prod.out
           total=$(go tool cover -func=coverage-prod.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
           echo "Total statement coverage: ${total}%"
-          awk -v t="$total" 'BEGIN { if (t+0 < 90.0) { printf "Coverage %.1f%% is below 90.0%%\n", t; exit 1 } }'
-      - name: Cross-compile
+          awk -v t="$total" 'BEGIN { if (t+0 < 95.0) { printf "Coverage %.1f%% is below 95.0%%\n", t; exit 1 } }'
+      - name: Fuzz smoke test
+        run: make fuzz FUZZ_TIME=1s
+      - name: Cross-compile binaries and Windows test packages
         run: |
           for target in darwin/arm64 linux/arm64 windows/amd64; do
             GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/ger
+          done
+          for pkg in ./cmd/ger ./internal/apperr ./internal/cli ./internal/config ./internal/gerrit ./internal/git ./internal/output; do
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o /dev/null "$pkg"
           done
 
   lint:
@@ -54,7 +59,7 @@ jobs:
   test-macos:
     if: github.event_name == 'push'
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

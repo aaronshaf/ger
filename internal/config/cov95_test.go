@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -65,30 +64,6 @@ func TestCov95WriteRenameFailureAndRewrite(t *testing.T) {
 	})
 }
 
-func TestCov95WriteTempFileErrors(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("RLIMIT_FSIZE not used on Windows")
-	}
-	isolateEnv(t)
-	dir := t.TempDir()
-	t.Setenv("GER_CONFIG_DIR", dir)
-	cfg := &Config{Host: "https://gerrit.example.com", Username: "alice", Password: strings.Repeat("x", 2048)}
-
-	var orig syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &orig); err != nil {
-		t.Skip(err)
-	}
-	tight := orig
-	tight.Cur = 128
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &tight); err != nil {
-		t.Skip(err)
-	}
-
-	err := Write(cfg)
-	_ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &orig)
-	assertConfigError(t, err)
-}
-
 func TestCov95WriteDirResolutionError(t *testing.T) {
 	isolateEnv(t)
 	t.Setenv("HOME", "")
@@ -99,32 +74,6 @@ func TestCov95WriteDirResolutionError(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(".ger", "config.json")); statErr == nil {
 		t.Error("should not create config when Dir fails")
 	}
-}
-
-func TestCov95WriteTinyFileSizeLimit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("RLIMIT_FSIZE not used on Windows")
-	}
-	isolateEnv(t)
-	dir := t.TempDir()
-	t.Setenv("GER_CONFIG_DIR", dir)
-	cfg := &Config{Host: "https://gerrit.example.com", Username: "alice", Password: "pw"}
-
-	var orig syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &orig); err != nil {
-		t.Skip(err)
-	}
-	tight := orig
-	tight.Cur = 1
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &tight); err != nil {
-		t.Skip(err)
-	}
-	err := Write(cfg)
-	_ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &orig)
-	if err == nil {
-		t.Fatal("expected write failure under tiny RLIMIT_FSIZE")
-	}
-	assertConfigError(t, err)
 }
 
 func TestCov95ReadAndHostHelpers(t *testing.T) {

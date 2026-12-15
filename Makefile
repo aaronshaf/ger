@@ -1,9 +1,11 @@
-.PHONY: build install test test-race cover fuzz lint verify clean
+.PHONY: build install test test-race cover fuzz pressure lint validate verify clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/aaronshaf/ger/internal/cli.Version=$(VERSION)
 PROD_PKGS := ./internal/apperr ./internal/cli ./internal/config ./internal/gerrit ./internal/git ./internal/output
-MIN_COV ?= 90.0
+ALL_TEST_PKGS := ./cmd/ger $(PROD_PKGS)
+MIN_COV ?= 95.0
+FUZZ_TIME ?= 2s
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ger ./cmd/ger
@@ -25,24 +27,36 @@ cover:
 	awk -v t="$$total" -v m="$(MIN_COV)" 'BEGIN { if (t+0 < m+0) { printf "FAIL: coverage %.1f%% < %.1f%%\n", t, m; exit 1 } }'
 
 fuzz:
-	go test -run='^$$' -fuzz=FuzzParseChangeInput -fuzztime=2s ./internal/gerrit
-	go test -run='^$$' -fuzz=FuzzNormalizeChangeIdentifier -fuzztime=2s ./internal/gerrit
-	go test -run='^$$' -fuzz=FuzzBuildCommentThreads -fuzztime=2s ./internal/gerrit
-	go test -run='^$$' -fuzz=FuzzConvertToUnifiedDiff -fuzztime=2s ./internal/gerrit
-	go test -run='^$$' -fuzz=FuzzBuildPushRefspec -fuzztime=2s ./internal/git
-	go test -run='^$$' -fuzz=FuzzExtractRemoteHostname -fuzztime=2s ./internal/git
-	go test -run='^$$' -fuzz=FuzzParseWorktreeList -fuzztime=2s ./internal/git
-	go test -run='^$$' -fuzz=FuzzSanitizeXMLAndCDATA -fuzztime=2s ./internal/output
-	go test -run='^$$' -fuzz=FuzzFormatCommentsXML -fuzztime=2s ./internal/output
+	go test -run='^$$' -fuzz=FuzzValidateHost -fuzztime=$(FUZZ_TIME) ./internal/config
+	go test -run='^$$' -fuzz=FuzzNormalizeHost -fuzztime=$(FUZZ_TIME) ./internal/config
+	go test -run='^$$' -fuzz=FuzzParseChangeInput -fuzztime=$(FUZZ_TIME) ./internal/gerrit
+	go test -run='^$$' -fuzz=FuzzNormalizeChangeIdentifier -fuzztime=$(FUZZ_TIME) ./internal/gerrit
+	go test -run='^$$' -fuzz=FuzzBuildCommentThreads -fuzztime=$(FUZZ_TIME) ./internal/gerrit
+	go test -run='^$$' -fuzz=FuzzConvertToUnifiedDiff -fuzztime=$(FUZZ_TIME) ./internal/gerrit
+	go test -run='^$$' -fuzz=FuzzBuildPushRefspec -fuzztime=$(FUZZ_TIME) ./internal/git
+	go test -run='^$$' -fuzz=FuzzExtractRemoteHostname -fuzztime=$(FUZZ_TIME) ./internal/git
+	go test -run='^$$' -fuzz=FuzzParseWorktreeList -fuzztime=$(FUZZ_TIME) ./internal/git
+	go test -run='^$$' -fuzz=FuzzSanitizeXMLAndCDATA -fuzztime=$(FUZZ_TIME) ./internal/output
+	go test -run='^$$' -fuzz=FuzzFormatCommentsXML -fuzztime=$(FUZZ_TIME) ./internal/output
+
+pressure:
+	go test -race -count=1 -v -run='Pressure' ./internal/gerrit
+	go test -race -count=1 -v -run='Pressure|Credential|Concurrent|Contract|StrictXML|StrictJSON|ExitCode' ./internal/cli
+	go test -race -count=1 -v ./cmd/ger
 
 lint:
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 	go mod tidy -diff
 	go vet ./...
 
-verify: lint test-race cover
+validate: verify
+
+verify: lint test-race cover fuzz
 	for target in darwin/arm64 linux/arm64 windows/amd64; do \
-		GOOS=$${target%/*} GOARCH=$${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/ger; \
+		GOOS=$${target%/*} GOARCH=$${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/ger || exit 1; \
+	done
+	for pkg in $(ALL_TEST_PKGS); do \
+		GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o /dev/null "$$pkg" || exit 1; \
 	done
 
 clean:

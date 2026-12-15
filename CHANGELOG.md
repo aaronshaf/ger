@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+### Fixes & verification
+
+- **Broken stdout pipe (`SIGPIPE`) handling:** Ignore `syscall.SIGPIPE` in `cmd/ger/main.go` so piping output to short-lived readers (e.g. `ger cat ... | head`) surfaces `syscall.EPIPE` and exits `0` cleanly instead of terminating with signal 13.
+- **95%+ coverage & pressure verification suite:** Raised statement coverage to >95% across every production package (`apperr`, `output`, `git`, `gerrit`, `config`, `cli`), added concurrency/hostile-HTTP/algorithmic pressure tests, credential non-leakage and adversarial CLI validation audits, compiled-binary E2E tests (signals, `SIGPIPE`, real stdin pipes, exit codes, concurrent processes), 2 new config fuzz targets (11 total), and a 95% coverage + fuzz smoke + Windows test-compile gate in CI and `Makefile`.
+
 ## 1.2.0
 
 ### New commands

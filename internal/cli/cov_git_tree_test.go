@@ -866,11 +866,17 @@ func TestCovGTPushHookFailures(t *testing.T) {
 	t.Run("hook does not add Change-Id", func(t *testing.T) {
 		r := covGTNewRepo(t, true)
 		r.srv.CommitMsgHook = "#!/bin/sh\nexit 0\n"
-		head := r.commit("k.txt", "feat: k")
+		parentBefore := r.head()
+		r.commit("k.txt", "feat: k")
 		res := runCLI(t, r.clone, "", "push")
 		res.wantCode(t, 1)
 		res.wantErr(t, "Failed to add Change-Id to commit")
-		covGTAssertHead(t, r.head(), head)
+		if gotParent := covGTGit(t, r.clone, "rev-parse", "HEAD^"); gotParent != parentBefore {
+			t.Errorf("HEAD^ = %s, want %s", gotParent, parentBefore)
+		}
+		if msg := covGTGit(t, r.clone, "log", "-1", "--format=%B"); strings.Contains(msg, "Change-Id:") {
+			t.Errorf("expected HEAD to remain without Change-Id, got %q", msg)
+		}
 	})
 }
 

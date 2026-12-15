@@ -18,10 +18,12 @@ internal/fakegerrit/    in-memory Gerrit HTTP test server (synthetic data only)
 ## Common tasks
 
 ```bash
-go build -o ger ./cmd/ger
-go test -race -count=1 ./...
-go vet ./...
-gofmt -l .
+make build      # static binary ./ger
+make test-race  # full race-enabled unit, contract, pressure, and binary E2E suite
+make cover      # enforce >= 95% statement coverage on production packages
+make fuzz       # run all 11 native Go fuzz targets
+make pressure   # run concurrency, credential non-leakage, adversarial validation, and E2E tests
+make verify     # lint + test-race + cover + fuzz + cross-compile (alias: make validate)
 golangci-lint run
 ```
 
