@@ -350,6 +350,11 @@ func renderAnalyticsXML(res analyticsResult) string {
 	return b.String()
 }
 
+var (
+	updateReleaseURL = "https://api.github.com/repos/aaronshaf/ger/releases/latest"
+	updateGoBinary   = "go"
+)
+
 func newUpdateCmd(env *Env) *cobra.Command {
 	var skipPull bool
 	cmd := &cobra.Command{
@@ -361,7 +366,7 @@ func newUpdateCmd(env *Env) *cobra.Command {
 			if !skipPull {
 				env.println(s.Dim("Checking for updates..."))
 				client := &http.Client{Timeout: 15 * time.Second}
-				req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, "https://api.github.com/repos/aaronshaf/ger/releases/latest", nil)
+				req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, updateReleaseURL, nil)
 				if err != nil {
 					return apperr.Wrap(apperr.KindNetwork, err, "Failed to check latest version: %v", err)
 				}
@@ -388,7 +393,7 @@ func newUpdateCmd(env *Env) *cobra.Command {
 			}
 
 			env.println(s.Dim("Installing github.com/aaronshaf/ger/cmd/ger@latest..."))
-			installCmd := exec.CommandContext(cmd.Context(), "go", "install", "github.com/aaronshaf/ger/cmd/ger@latest")
+			installCmd := exec.CommandContext(cmd.Context(), updateGoBinary, "install", "github.com/aaronshaf/ger/cmd/ger@latest")
 			installCmd.Stdout = env.Stdout
 			installCmd.Stderr = env.Stderr
 			if err := installCmd.Run(); err != nil {

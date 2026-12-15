@@ -135,7 +135,8 @@ pre-flight, and coalesced with votes/message/flags on the current patchset
 batch comment targets the current patchset).
 
 --drafts publish, publish-all, or delete, and --add-attention/--remove-attention,
-are attached to the current-patchset review. --omit-duplicates applies to every review.
+are attached to the current-patchset review. --omit-duplicates, --drafts keep, and
+--ignore-attention-rules apply to every review.
 
 Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 		Args: cobra.MaximumNArgs(1),
