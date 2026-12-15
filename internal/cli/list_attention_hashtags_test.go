@@ -10,6 +10,7 @@ import (
 
 	"github.com/aaronshaf/ger/internal/apperr"
 	"github.com/aaronshaf/ger/internal/gerrit"
+	"github.com/aaronshaf/ger/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -207,5 +208,39 @@ func TestListJSONAttentionFieldSorted(t *testing.T) {
 	}
 	if att[0] != "alice" || att[1] != "bob" {
 		t.Fatalf("attention order = %v", att)
+	}
+}
+
+func TestAttentionRemovePropagatesAPIError(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	srv.StatusHooks["/attention/1001"] = 403
+	r := runCLI(t, "", "", "attention", "remove", "alice", "-c", "12345")
+	if r.code == 0 {
+		t.Fatalf("expected non-zero exit code when DELETE /attention fails, got 0 (stdout=%q stderr=%q)", r.stdout, r.stderr)
+	}
+	if r.code != 3 {
+		t.Errorf("expected auth exit code 3 for HTTP 403, got %d (stderr=%q)", r.code, r.stderr)
+	}
+}
+
+func TestListTableANSIBadgeTruncationPreservesSubjectBudget(t *testing.T) {
+	var out bytes.Buffer
+	env := &Env{Stdout: &out, Stderr: &bytes.Buffer{}}
+	unresolved := 3
+	ch := gerrit.ChangeInfo{
+		Number:                 12345,
+		Subject:                "feat: preserve full visible subject width with ansi badges",
+		WorkInProgress:         true,
+		UnresolvedCommentCount: &unresolved,
+		AttentionSet: map[string]gerrit.AttentionSetEntry{
+			"1001": {Account: gerrit.AccountInfo{AccountID: 1001, Username: "alice"}},
+		},
+	}
+	renderListTable(env, output.Styler{Enabled: true}, []gerrit.ChangeInfo{ch}, "alice", false)
+	plain := output.StripANSI(out.String())
+	// Badges are "[WIP] ★ 💬3 " (11 runes), leaving 47 runes of the 58-col subject budget.
+	// Before the fix, ANSI escape sequences ate ~26 runes and truncated around "feat: preserve full v…".
+	if !strings.Contains(plain, "[WIP] ★ 💬3 feat: preserve full visible subject width with") {
+		t.Fatalf("ANSI badges prematurely truncated subject:\n%s", plain)
 	}
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,31 +174,40 @@ func newDiffCmd(env *Env) *cobra.Command {
 				}
 				sort.Strings(names)
 				diffs := make([]string, len(names))
-				errs := make([]error, len(names))
+				var (
+					firstErr error
+					errOnce  sync.Once
+				)
+				diffCtx, cancel := context.WithCancel(cmd.Context())
+				defer cancel()
 				sem := make(chan struct{}, 8)
 				var wg sync.WaitGroup
+			fetchLoop:
 				for i, name := range names {
-					if err := cmd.Context().Err(); err != nil {
-						return err
+					select {
+					case <-diffCtx.Done():
+						break fetchLoop
+					case sem <- struct{}{}:
 					}
-					sem <- struct{}{}
 					wg.Add(1)
 					go func(i int, name string) {
 						defer wg.Done()
 						defer func() { <-sem }()
-						d, err := client.GetFileDiff(cmd.Context(), changeID, name, rev, base)
+						d, err := client.GetFileDiff(diffCtx, changeID, name, rev, base)
 						if err != nil {
-							errs[i] = err
+							errOnce.Do(func() { firstErr = err })
+							cancel()
 							return
 						}
 						diffs[i] = gerrit.ConvertToUnifiedDiff(d, name)
 					}(i, name)
 				}
 				wg.Wait()
-				for _, err := range errs {
-					if err != nil {
-						return err
-					}
+				if cmd.Context().Err() != nil {
+					return cmd.Context().Err()
+				}
+				if firstErr != nil {
+					return firstErr
 				}
 				renderStringDiff(env, changeID, strings.Join(diffs, "\n"), jsonOut, xmlOut)
 				return nil

@@ -167,7 +167,7 @@ func normalizeVoteArgs(args []string) []string {
 	if len(args) == 0 {
 		return args
 	}
-	// Only apply when the subcommand is "vote".
+	// Only apply when the subcommand is "vote" or "review".
 	subIdx := -1
 	for i, a := range args {
 		if a == "--" {

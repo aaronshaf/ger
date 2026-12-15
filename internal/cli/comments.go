@@ -171,17 +171,22 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 			// filtered views (e.g. --patchset/--current) do not mislabel resolved roots.
 			threads := gerrit.BuildCommentThreads(comments)
 			threadUnresolved := make(map[string]bool, len(comments))
+			var unresolvedComments []gerrit.CommentInfo
 			for _, t := range threads {
 				for _, tc := range t.Comments {
 					if tc.ID != "" {
 						threadUnresolved[tc.ID] = t.Unresolved
 					}
 				}
+				if t.Unresolved {
+					unresolvedComments = append(unresolvedComments, t.Comments...)
+				}
 			}
 
 			// Thread-aware unresolved filtering walks in_reply_to across ALL patchsets.
 			if unresolved {
-				comments = gerrit.FilterUnresolvedThreads(comments)
+				gerrit.SortCommentsByLocation(unresolvedComments)
+				comments = unresolvedComments
 			}
 
 			// Optional patchset filtering.

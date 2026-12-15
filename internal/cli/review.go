@@ -174,7 +174,7 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 					batches[curIdx].Review.Labels = labels
 					batches[curIdx].Review.Ready = ready
 					batches[curIdx].Review.WorkInProgress = wip
-				} else if msg != "" || len(labels) > 0 || ready || wip || tag != "" {
+				} else if msg != "" || len(labels) > 0 || ready || wip {
 					batches = append(batches, gerrit.RevisionBatch{
 						Revision: "current",
 						PatchSet: currentPS,
@@ -191,12 +191,20 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 
 				for _, b := range batches {
 					if err := client.PostReviewToRevision(cmd.Context(), changeID, b.Revision, b.Review); err != nil {
+						detail := ""
+						if desc := gerrit.DescribeBatchError(b.Review); desc != "" {
+							detail = "\nTried to post: " + desc
+						}
+						if len(postedComments) > 0 {
+							detail += "\nNote: " + strconv.Itoa(len(postedComments)) + " earlier-patchset comment(s) were already posted"
+						}
 						return apperr.WrapPreserve(
 							apperr.KindNetwork,
 							err,
-							"Failed to post review (revision %s): %v",
+							"Failed to post review (revision %s): %v%s",
 							b.Revision,
 							err,
+							detail,
 						)
 					}
 					postedComments = append(postedComments, b.Entries...)
@@ -223,7 +231,7 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 	cmd.Flags().StringVarP(&message, "message", "m", "", "Review message")
 	cmd.Flags().IntVar(&codeReview, "code-review", 0, "Code-Review vote (-2 to +2)")
 	cmd.Flags().IntVar(&verified, "verified", 0, "Verified vote (-1 to +1)")
-	cmd.Flags().StringArrayVar(&rawLabels, "label", nil, "Label vote: --label Name=Value or --label Name:Value (repeatable)")
+	cmd.Flags().StringArrayVar(&rawLabels, "label", nil, "Label vote: --label Name=Value, --label Name:Value, or --label Name Value (repeatable)")
 	cmd.Flags().BoolVar(&batch, "batch", false, "Read batch comments JSON from stdin")
 	cmd.Flags().StringVar(&notifyRaw, "notify", "", "Notification level: none, owner, owner_reviewers, all")
 	cmd.Flags().BoolVar(&ready, "ready", false, "Mark WIP change as ready for review")

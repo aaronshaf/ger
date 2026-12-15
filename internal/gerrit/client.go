@@ -868,15 +868,32 @@ func (c *Client) GetSubmittedTogether(ctx context.Context, changeID string) (*Su
 		return nil, err
 	}
 	path := fmt.Sprintf("/a/changes/%s/submitted_together?o=NON_VISIBLE_CHANGES", neturl.PathEscape(norm))
-	var info SubmittedTogetherInfo
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &info); err != nil {
-		// Older Gerrit servers return a JSON array when ?o=NON_VISIBLE_CHANGES isn't supported.
-		var list []ChangeInfo
-		fallbackPath := fmt.Sprintf("/a/changes/%s/submitted_together", neturl.PathEscape(norm))
-		if err2 := c.doJSON(ctx, http.MethodGet, fallbackPath, nil, &list); err2 == nil {
-			return &SubmittedTogetherInfo{Changes: list}, nil
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		// Only retry without ?o=NON_VISIBLE_CHANGES on HTTP 400 (unsupported option on older Gerrit).
+		if ae, ok := apperr.As(err); ok && ae.StatusCode == http.StatusBadRequest {
+			fallbackPath := fmt.Sprintf("/a/changes/%s/submitted_together", neturl.PathEscape(norm))
+			if err2 := c.doJSON(ctx, http.MethodGet, fallbackPath, nil, &raw); err2 != nil {
+				return nil, err2
+			}
+		} else {
+			return nil, err
 		}
-		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return &SubmittedTogetherInfo{}, nil
+	}
+	if trimmed[0] == '[' {
+		var list []ChangeInfo
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to parse Gerrit response: %v", err)
+		}
+		return &SubmittedTogetherInfo{Changes: list}, nil
+	}
+	var info SubmittedTogetherInfo
+	if err := json.Unmarshal(trimmed, &info); err != nil {
+		return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to parse Gerrit response: %v", err)
 	}
 	return &info, nil
 }

@@ -67,3 +67,14 @@ func TestRevisionsRelatedCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffBaseCanceledContextExitsCleanly(t *testing.T) {
+	setupTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	env := &Env{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+	code := Execute(ctx, []string{"diff", "12345", "--base", "2"}, env)
+	if code != 130 {
+		t.Fatalf("expected exit 130 on canceled context, got %d", code)
+	}
+}

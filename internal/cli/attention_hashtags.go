@@ -269,9 +269,9 @@ func runAttentionAddRemove(cmd *cobra.Command, env *Env, user, changeFlag, reaso
 			Notify: notify,
 		})
 	default:
-		acctID, err := resolveAttentionAccountID(cmd.Context(), client, changeID, user)
-		if err != nil {
-			return err
+		acctID, resolveErr := resolveAttentionAccountID(cmd.Context(), client, changeID, user)
+		if resolveErr != nil {
+			return resolveErr
 		}
 		err = client.RemoveFromAttentionSet(cmd.Context(), changeID, acctID, gerrit.AttentionRemoveInput{
 			Reason: reason,

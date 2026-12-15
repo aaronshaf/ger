@@ -106,8 +106,32 @@ func ConvertToUnifiedDiff(diff *FileDiffContent, filePath string) string {
 		lines = append(lines, "--- "+oldName, "+++ "+newName)
 	}
 	if diff.Binary {
-		lines = append(lines, fmt.Sprintf("Binary files a/%s and b/%s differ", filePath, filePath))
+		hasBinaryLine := false
+		for _, l := range lines {
+			if strings.Contains(l, "Binary files") {
+				hasBinaryLine = true
+				break
+			}
+		}
+		if !hasBinaryLine {
+			lines = append(lines, fmt.Sprintf("Binary files a/%s and b/%s differ", filePath, filePath))
+		}
 		return strings.Join(lines, "\n")
+	}
+
+	// Coalesce adjacent pure-AB sections so consecutive unchanged chunks (e.g.
+	// split by due_to_rebase) never produce duplicate or edit-free hunks.
+	sections := make([]DiffContentSection, 0, len(diff.Content))
+	for _, s := range diff.Content {
+		isPureAB := len(s.AB) > 0 && len(s.A) == 0 && len(s.B) == 0 && s.Skip == 0
+		if isPureAB && len(sections) > 0 {
+			prev := &sections[len(sections)-1]
+			if len(prev.AB) > 0 && len(prev.A) == 0 && len(prev.B) == 0 && prev.Skip == 0 {
+				prev.AB = append(append([]string(nil), prev.AB...), s.AB...)
+				continue
+			}
+		}
+		sections = append(sections, s)
 	}
 
 	const ctxLines = 3
@@ -117,6 +141,36 @@ func ConvertToUnifiedDiff(diff *FileDiffContent, filePath string) string {
 		newStart int
 		newCount int
 		body     []string
+	}
+
+	hasChanges := false
+	for _, s := range sections {
+		if len(s.A) > 0 || len(s.B) > 0 {
+			hasChanges = true
+			break
+		}
+	}
+
+	// If there are no change sections (e.g. context-only mock diff), emit AB
+	// sections grouped into hunks across Skip with accurate line numbers.
+	if !hasChanges {
+		oldLine, newLine := 1, 1
+		for _, section := range sections {
+			if len(section.AB) > 0 {
+				n := len(section.AB)
+				lines = append(lines, fmt.Sprintf("@@ -%d,%d +%d,%d @@", oldLine, n, newLine, n))
+				for _, l := range section.AB {
+					lines = append(lines, " "+l)
+				}
+				oldLine += n
+				newLine += n
+			}
+			if section.Skip > 0 {
+				oldLine += section.Skip
+				newLine += section.Skip
+			}
+		}
+		return strings.Join(lines, "\n")
 	}
 
 	oldLine, newLine := 1, 1
@@ -130,35 +184,7 @@ func ConvertToUnifiedDiff(diff *FileDiffContent, filePath string) string {
 		}
 	}
 
-	hasChanges := false
-	for _, s := range diff.Content {
-		if len(s.A) > 0 || len(s.B) > 0 {
-			hasChanges = true
-			break
-		}
-	}
-
-	// If there are no change sections (e.g. context-only mock diff), emit all AB
-	// lines cleanly under a single hunk so callers still see the file content.
-	if !hasChanges {
-		var body []string
-		for _, section := range diff.Content {
-			for _, l := range section.AB {
-				body = append(body, " "+l)
-			}
-			if section.Skip > 0 {
-				oldLine += section.Skip
-				newLine += section.Skip
-			}
-		}
-		if len(body) > 0 {
-			lines = append(lines, fmt.Sprintf("@@ -1,%d +1,%d @@", len(body), len(body)))
-			lines = append(lines, body...)
-		}
-		return strings.Join(lines, "\n")
-	}
-
-	for i, section := range diff.Content {
+	for i, section := range sections {
 		if section.Skip > 0 {
 			flush()
 			oldLine += section.Skip
@@ -168,14 +194,16 @@ func ConvertToUnifiedDiff(diff *FileDiffContent, filePath string) string {
 		if len(section.AB) > 0 {
 			n := len(section.AB)
 			hasPrevChange := cur != nil
-			hasNextChange := false
-			for j := i + 1; j < len(diff.Content); j++ {
-				if diff.Content[j].Skip > 0 {
-					break
-				}
-				if len(diff.Content[j].A) > 0 || len(diff.Content[j].B) > 0 {
-					hasNextChange = true
-					break
+			hasNextChange := len(section.A) > 0 || len(section.B) > 0
+			if !hasNextChange {
+				for j := i + 1; j < len(sections); j++ {
+					if sections[j].Skip > 0 {
+						break
+					}
+					if len(sections[j].A) > 0 || len(sections[j].B) > 0 {
+						hasNextChange = true
+						break
+					}
 				}
 			}
 
@@ -242,7 +270,14 @@ func ConvertToUnifiedDiff(diff *FileDiffContent, filePath string) string {
 	flush()
 
 	for _, h := range hunks {
-		lines = append(lines, fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.oldStart, h.oldCount, h.newStart, h.newCount))
+		os, ns := h.oldStart, h.newStart
+		if h.oldCount == 0 && os > 0 {
+			os--
+		}
+		if h.newCount == 0 && ns > 0 {
+			ns--
+		}
+		lines = append(lines, fmt.Sprintf("@@ -%d,%d +%d,%d @@", os, h.oldCount, ns, h.newCount))
 		lines = append(lines, h.body...)
 	}
 	return strings.Join(lines, "\n")

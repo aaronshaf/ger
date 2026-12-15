@@ -83,11 +83,17 @@ func (l *LabelInfo) Score() (int, bool) {
 		if minNeg < 0 {
 			return minNeg, true
 		}
+		if l.Value != nil && *l.Value < 0 {
+			return *l.Value, true
+		}
 		return -2, true
 	}
 	if l.Approved != nil {
 		if maxPos > 0 {
 			return maxPos, true
+		}
+		if l.Value != nil && *l.Value > 0 {
+			return *l.Value, true
 		}
 		return 2, true
 	}
@@ -95,11 +101,17 @@ func (l *LabelInfo) Score() (int, bool) {
 		if minNeg < 0 {
 			return minNeg, true
 		}
+		if l.Value != nil && *l.Value < 0 {
+			return *l.Value, true
+		}
 		return -1, true
 	}
 	if l.Recommended != nil {
 		if maxPos > 0 {
 			return maxPos, true
+		}
+		if l.Value != nil && *l.Value > 0 {
+			return *l.Value, true
 		}
 		return 1, true
 	}

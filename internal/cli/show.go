@@ -161,22 +161,19 @@ func summarizeLabels(labels map[string]*gerrit.LabelInfo) []labelSummary {
 			continue
 		}
 		var votes []labelVote
-		score := 0
 		for _, a := range l.All {
 			if a.Value == 0 {
 				continue
 			}
 			votes = append(votes, labelVote{Name: a.Label(), Value: a.Value})
-			if abs(a.Value) > abs(score) {
-				score = a.Value
-			}
 		}
-		if len(votes) == 0 {
-			if s, ok := l.Score(); ok && s != 0 {
-				score = s
-				if holder := labelHolder(l); holder != nil {
-					votes = append(votes, labelVote{Name: holder.Label(), Value: s})
-				}
+		score, hasScore := l.Score()
+		if !hasScore {
+			score = 0
+		}
+		if len(votes) == 0 && score != 0 {
+			if holder := labelHolder(l); holder != nil {
+				votes = append(votes, labelVote{Name: holder.Label(), Value: score})
 			}
 		}
 		if score == 0 && len(votes) == 0 {
@@ -187,15 +184,8 @@ func summarizeLabels(labels map[string]*gerrit.LabelInfo) []labelSummary {
 	return out
 }
 
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
-}
-
 func labelHolder(l *gerrit.LabelInfo) *gerrit.AccountInfo {
-	for _, a := range []*gerrit.AccountInfo{l.Approved, l.Rejected, l.Recommended, l.Disliked} {
+	for _, a := range []*gerrit.AccountInfo{l.Rejected, l.Approved, l.Disliked, l.Recommended} {
 		if a != nil {
 			return a
 		}

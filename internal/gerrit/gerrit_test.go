@@ -353,6 +353,59 @@ func TestConvertToUnifiedDiffHunksAndSkip(t *testing.T) {
 	if !strings.Contains(bin, "Binary files") {
 		t.Errorf("expected binary notice, got:\n%s", bin)
 	}
+
+	// Binary diff with existing header should not duplicate binary notice
+	binWithHdr := ConvertToUnifiedDiff(&FileDiffContent{
+		Binary:     true,
+		DiffHeader: []string{"diff --git a/img.png b/img.png", "Binary files a/img.png and b/img.png differ"},
+	}, "img.png")
+	if strings.Count(binWithHdr, "Binary files") != 1 {
+		t.Errorf("expected single Binary files line, got:\n%s", binWithHdr)
+	}
+
+	// Consecutive AB sections must coalesce instead of emitting empty hunks
+	consec := ConvertToUnifiedDiff(&FileDiffContent{
+		Content: []DiffContentSection{
+			{AB: []string{"a1", "a2", "a3", "a4"}},
+			{AB: []string{"a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12"}},
+			{A: []string{"old13"}, B: []string{"new13"}},
+			{AB: []string{"a14"}},
+		},
+	}, "consec.go")
+	if strings.Count(consec, "@@ ") != 1 {
+		t.Errorf("consecutive AB sections emitted unexpected extra hunks:\n%s", consec)
+	}
+	if !strings.Contains(consec, "@@ -10,5 +10,5 @@") {
+		t.Errorf("expected single hunk starting at line 10, got:\n%s", consec)
+	}
+
+	// ADDED and DELETED files emit 0,0 on the empty side
+	added := ConvertToUnifiedDiff(&FileDiffContent{
+		ChangeType: "ADDED",
+		Content:    []DiffContentSection{{B: []string{"line1", "line2"}}},
+	}, "new.go")
+	if !strings.Contains(added, "@@ -0,0 +1,2 @@") {
+		t.Errorf("expected @@ -0,0 +1,2 @@ for ADDED file, got:\n%s", added)
+	}
+	deleted := ConvertToUnifiedDiff(&FileDiffContent{
+		ChangeType: "DELETED",
+		Content:    []DiffContentSection{{A: []string{"line1", "line2", "line3"}}},
+	}, "old.go")
+	if !strings.Contains(deleted, "@@ -1,3 +0,0 @@") {
+		t.Errorf("expected @@ -1,3 +0,0 @@ for DELETED file, got:\n%s", deleted)
+	}
+
+	// Context-only diff with Skip preserves line offsets across hunks
+	ctxOnly := ConvertToUnifiedDiff(&FileDiffContent{
+		Content: []DiffContentSection{
+			{AB: []string{"top1", "top2"}},
+			{Skip: 10},
+			{AB: []string{"mid13", "mid14"}},
+		},
+	}, "ctx.go")
+	if !strings.Contains(ctxOnly, "@@ -1,2 +1,2 @@") || !strings.Contains(ctxOnly, "@@ -13,2 +13,2 @@") {
+		t.Errorf("expected accurate Skip hunk headers in context-only diff:\n%s", ctxOnly)
+	}
 }
 
 func TestClientNewEndpointsAndFallbacks(t *testing.T) {

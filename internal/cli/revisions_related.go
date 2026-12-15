@@ -238,6 +238,14 @@ func newRelatedCmd(env *Env) *cobra.Command {
 					if r.CurrentChange {
 						mark = "→"
 					}
+					if r.Number == 0 {
+						sha := r.Commit
+						if len(sha) > 7 {
+							sha = sha[:7]
+						}
+						env.printf("%s %s %s\n", mark, sha, r.Subject)
+						continue
+					}
 					outdated := ""
 					if r.Outdated {
 						outdated = " [OUTDATED]"

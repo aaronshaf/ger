@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -423,8 +424,10 @@ func renderListTable(env *Env, s output.Styler, changes []gerrit.ChangeInfo, use
 	for _, ch := range changes {
 		num := s.Cyan(output.PadRight(strconv.Itoa(ch.Number), colChange))
 		badges := listTriageBadges(s, ch, username)
-		subjText := badges + output.Truncate(ch.Subject, colSubject)
-		subj := output.PadRight(output.Truncate(subjText, colSubject), colSubject)
+		badgeWidth := utf8.RuneCountInString(output.StripANSI(badges))
+		avail := max(0, colSubject-badgeWidth)
+		subjText := badges + output.Truncate(ch.Subject, avail)
+		subj := output.PadRight(subjText, colSubject)
 		ownerCol := ""
 		if showOwner {
 			owner := "—"
@@ -506,15 +509,21 @@ func newSearchCmd(env *Env) *cobra.Command {
 			if lim < 1 {
 				lim = 25
 			}
-			if !strings.Contains(q, "limit:") {
+			hasInlineLimit := strings.Contains(q, "limit:")
+			applyLimit := !hasInlineLimit || cmd.Flags().Changed("limit")
+			if !hasInlineLimit {
 				q = fmt.Sprintf("%s limit:%d", q, lim)
 			}
 
-			changes, err := client.ListChangesWithLimit(cmd.Context(), q, lim)
+			serverLimit := 0
+			if applyLimit {
+				serverLimit = lim
+			}
+			changes, err := client.ListChangesWithLimit(cmd.Context(), q, serverLimit)
 			if err != nil {
 				return err
 			}
-			if len(changes) > lim {
+			if applyLimit && len(changes) > lim {
 				changes = changes[:lim]
 			}
 

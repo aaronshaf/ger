@@ -226,3 +226,30 @@ func TestFilesPatchsetAndBaseReturnsBaseDiffedFiles(t *testing.T) {
 
 	runCLI(t, "", "", "files", "12345", "--patchset", "0").wantCode(t, 64)
 }
+
+func TestSummarizeLabelsRejectionPrecedence(t *testing.T) {
+	labels := map[string]*gerrit.LabelInfo{
+		"Code-Review": {
+			Approved: &gerrit.AccountInfo{Name: "Alice"},
+			Rejected: &gerrit.AccountInfo{Name: "Bob"},
+			All: []gerrit.ApprovalInfo{
+				{AccountInfo: gerrit.AccountInfo{Name: "Alice"}, Value: 2},
+				{AccountInfo: gerrit.AccountInfo{Name: "Bob"}, Value: -2},
+			},
+		},
+		"Legacy-Label": {
+			Approved: &gerrit.AccountInfo{Name: "Alice"},
+			Rejected: &gerrit.AccountInfo{Name: "Bob"},
+		},
+	}
+	got := summarizeLabels(labels)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 summarized labels, got %+v", got)
+	}
+	if got[0].Name != "Code-Review" || got[0].Score != -2 {
+		t.Errorf("Code-Review with +2 and -2 should summarize to -2, got %+v", got[0])
+	}
+	if got[1].Name != "Legacy-Label" || got[1].Score != -2 || len(got[1].Votes) != 1 || got[1].Votes[0].Name != "Bob" {
+		t.Errorf("Legacy-Label holder should match Rejected (-2 by Bob), got %+v", got[1])
+	}
+}

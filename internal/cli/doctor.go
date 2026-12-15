@@ -62,7 +62,7 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 			checks = append(checks, doctorCheck{
 				Name:   "config",
 				Status: "warn",
-				Detail: fmt.Sprintf("%s (permissions %04o are group/world readable; run: chmod 600 %s)", cfgPath, cfgInfo.Mode().Perm(), cfgPath),
+				Detail: fmt.Sprintf("%s (permissions %04o are accessible by group/others; run: chmod 600 %s)", cfgPath, cfgInfo.Mode().Perm(), cfgPath),
 			})
 		} else {
 			checks = append(checks, doctorCheck{
@@ -138,6 +138,7 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 	case cfg == nil:
 		checks = append(checks, doctorCheck{Name: "git_remote", Status: "warn", Detail: "skipped (config not loaded)"})
 	default:
+		remotes := git.Remotes(ctx, env.WorkDir, "push")
 		remote := git.FindMatchingRemote(ctx, env.WorkDir, cfg.NormalizedHost(), "push")
 		if remote == "" {
 			checks = append(checks, doctorCheck{
@@ -147,7 +148,7 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 			})
 		} else {
 			detail := remote
-			if u := git.Remotes(ctx, env.WorkDir, "push")[remote]; u != "" {
+			if u := remotes[remote]; u != "" {
 				detail = fmt.Sprintf("%s (%s)", remote, u)
 			}
 			checks = append(checks, doctorCheck{Name: "git_remote", Status: "ok", Detail: detail})

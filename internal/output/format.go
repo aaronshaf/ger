@@ -513,6 +513,9 @@ func FormatCommentsXML(changeID string, items []CommentWithContext) string {
 		if c.InReplyTo != "" {
 			fmt.Fprintf(&b, "      <in_reply_to>%s</in_reply_to>\n", EscapeXML(c.InReplyTo))
 		}
+		if c.Tag != "" {
+			fmt.Fprintf(&b, "      <tag>%s</tag>\n", EscapeXML(c.Tag))
+		}
 		fmt.Fprintf(&b, "      <message>%s</message>\n", CDATA(c.Message))
 		if item.Context.HasContent() {
 			b.WriteString("      <diff_context>\n")
