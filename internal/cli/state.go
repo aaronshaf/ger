@@ -327,6 +327,48 @@ func newRebaseCmd(env *Env) *cobra.Command {
 	return cmd
 }
 
+func submitBlockReasons(ch *gerrit.ChangeInfo) []string {
+	var reasons []string
+	if ch.Status != "NEW" {
+		reasons = append(reasons, fmt.Sprintf("Change status is %s (must be NEW)", ch.Status))
+	}
+	if ch.WorkInProgress {
+		reasons = append(reasons, "Change is marked as work-in-progress")
+	}
+	if len(ch.SubmitRequirements) > 0 {
+		for _, sr := range ch.SubmitRequirements {
+			var reason string
+			switch sr.Status {
+			case "UNSATISFIED":
+				reason = fmt.Sprintf("Unsatisfied submit requirement %q", sr.Name)
+			case "ERROR":
+				reason = fmt.Sprintf("Submit requirement %q could not be evaluated", sr.Name)
+			default:
+				continue
+			}
+			detail := sr.Description
+			if e := sr.SubmittabilityExpressionResult; e != nil && e.ErrorMessage != "" {
+				detail = e.ErrorMessage
+			}
+			if detail != "" {
+				reason += ": " + detail
+			}
+			reasons = append(reasons, reason)
+		}
+	} else {
+		if cr := ch.Labels["Code-Review"]; cr != nil && cr.Approved == nil {
+			reasons = append(reasons, "Missing Code-Review+2 approval")
+		}
+		if v := ch.Labels["Verified"]; v != nil && v.Approved == nil {
+			reasons = append(reasons, "Missing Verified+1 approval")
+		}
+	}
+	if len(reasons) == 0 {
+		reasons = append(reasons, "Change does not meet submit requirements")
+	}
+	return reasons
+}
+
 func newSubmitCmd(env *Env) *cobra.Command {
 	var jsonOut, xmlOut bool
 	cmd := &cobra.Command{
@@ -349,28 +391,13 @@ func newSubmitCmd(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ch, err := client.GetChange(cmd.Context(), changeID)
+			ch, err := client.GetChangeDetail(cmd.Context(), changeID)
 			if err != nil {
 				return err
 			}
 
 			if ch.Submittable != nil && !*ch.Submittable {
-				var reasons []string
-				if ch.Status != "NEW" {
-					reasons = append(reasons, fmt.Sprintf("Change status is %s (must be NEW)", ch.Status))
-				}
-				if ch.WorkInProgress {
-					reasons = append(reasons, "Change is marked as work-in-progress")
-				}
-				if cr := ch.Labels["Code-Review"]; cr != nil && cr.Approved == nil {
-					reasons = append(reasons, "Missing Code-Review+2 approval")
-				}
-				if v := ch.Labels["Verified"]; v != nil && v.Approved == nil {
-					reasons = append(reasons, "Missing Verified+1 approval")
-				}
-				if len(reasons) == 0 {
-					reasons = append(reasons, "Change does not meet submit requirements")
-				}
+				reasons := submitBlockReasons(ch)
 
 				switch {
 				case jsonOut:

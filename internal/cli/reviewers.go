@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -13,7 +14,11 @@ import (
 )
 
 func newFilesCmd(env *Env) *cobra.Command {
-	var jsonOut, xmlOut bool
+	var (
+		jsonOut, xmlOut bool
+		patchset        int
+		base            string
+	)
 	cmd := &cobra.Command{
 		Use:   "files [change-id]",
 		Short: "List files changed in a Gerrit change (auto-detects from HEAD if omitted)",
@@ -21,6 +26,9 @@ func newFilesCmd(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("patchset") && patchset <= 0 {
+				return apperr.New(apperr.KindUsage, "--patchset must be a positive integer")
 			}
 			arg := ""
 			if len(args) > 0 {
@@ -34,7 +42,11 @@ func newFilesCmd(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			filesMap, err := client.GetFiles(cmd.Context(), changeID, "current")
+			rev := "current"
+			if patchset > 0 {
+				rev = strconv.Itoa(patchset)
+			}
+			filesMap, err := client.GetFilesWithBase(cmd.Context(), changeID, rev, base)
 			if err != nil {
 				return err
 			}
@@ -96,8 +108,34 @@ func newFilesCmd(env *Env) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
+	cmd.Flags().IntVar(&patchset, "patchset", 0, "Patchset number to list files for (default: current)")
+	cmd.Flags().StringVar(&base, "base", "", "Base patchset to diff against")
 	setXMLTag(cmd, "files_result")
 	return cmd
+}
+
+func sortedApprovalLabels(approvals map[string]string) []string {
+	labels := make([]string, 0, len(approvals))
+	for label := range approvals {
+		labels = append(labels, label)
+	}
+	sort.Strings(labels)
+	return labels
+}
+
+func formatNonZeroApprovals(approvals map[string]string) string {
+	var parts []string
+	for _, label := range sortedApprovalLabels(approvals) {
+		value := strings.TrimSpace(approvals[label])
+		if value == "" || value == "0" {
+			continue
+		}
+		parts = append(parts, label+":"+value)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "  [" + strings.Join(parts, ", ") + "]"
 }
 
 func newReviewersCmd(env *Env) *cobra.Command {
@@ -144,6 +182,9 @@ func newReviewersCmd(env *Env) *cobra.Command {
 					if r.Username != "" {
 						m["username"] = r.Username
 					}
+					if len(r.Approvals) > 0 {
+						m["approvals"] = r.Approvals
+					}
 					items = append(items, m)
 				}
 				env.println(output.JSON(map[string]any{
@@ -171,6 +212,13 @@ func newReviewersCmd(env *Env) *cobra.Command {
 					if r.Username != "" {
 						env.printf("      <username>%s</username>\n", output.CDATA(r.Username))
 					}
+					if len(r.Approvals) > 0 {
+						env.println("      <approvals>")
+						for _, label := range sortedApprovalLabels(r.Approvals) {
+							env.printf("        <approval label=\"%s\">%s</approval>\n", output.EscapeXML(label), output.CDATA(r.Approvals[label]))
+						}
+						env.println("      </approvals>")
+					}
 					env.println("    </reviewer>")
 				}
 				env.println("  </reviewers>")
@@ -190,13 +238,13 @@ func newReviewersCmd(env *Env) *cobra.Command {
 					}
 					switch {
 					case name != "" && r.Email != "":
-						env.printf("%s <%s>\n", name, r.Email)
+						env.println(fmt.Sprintf("%s <%s>", name, r.Email) + formatNonZeroApprovals(r.Approvals))
 					case name != "":
-						env.println(name)
+						env.println(name + formatNonZeroApprovals(r.Approvals))
 					case r.Email != "":
-						env.println(r.Email)
+						env.println(r.Email + formatNonZeroApprovals(r.Approvals))
 					default:
-						env.println("unknown")
+						env.println("unknown" + formatNonZeroApprovals(r.Approvals))
 					}
 				}
 			}

@@ -3,11 +3,13 @@ package cli
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
 
+	"github.com/aaronshaf/ger/internal/apperr"
 	"github.com/aaronshaf/ger/internal/gerrit"
 	"github.com/aaronshaf/ger/internal/output"
 )
@@ -19,8 +21,28 @@ func formatReviewerIdentity(a gerrit.AccountInfo) string {
 	return a.Label()
 }
 
+type labelVote struct {
+	Name  string `json:"name"`
+	Value int    `json:"value"`
+}
+
+type labelSummary struct {
+	Name  string      `json:"name"`
+	Score int         `json:"score"`
+	Votes []labelVote `json:"votes"`
+}
+
+type showData struct {
+	ch       *gerrit.ChangeInfo
+	diff     string
+	showDiff bool
+	comments []output.CommentWithContext
+	messages []gerrit.MessageInfo
+}
+
 func newShowCmd(env *Env) *cobra.Command {
-	var jsonOut, xmlOut bool
+	var jsonOut, xmlOut, noDiff bool
+	var patchset int
 	cmd := &cobra.Command{
 		Use:   "show [change-id]",
 		Short: "Show comprehensive change information (auto-detects from HEAD if omitted)",
@@ -28,6 +50,9 @@ func newShowCmd(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("patchset") && patchset <= 0 {
+				return apperr.New(apperr.KindUsage, "--patchset must be a positive integer")
 			}
 			arg := ""
 			if len(args) > 0 {
@@ -42,35 +67,37 @@ func newShowCmd(env *Env) *cobra.Command {
 				return err
 			}
 
+			rev := "current"
+			if patchset > 0 {
+				rev = strconv.Itoa(patchset)
+			}
+
 			var (
 				ch         *gerrit.ChangeInfo
 				diffStr    string
 				byPath     map[string][]gerrit.CommentInfo
-				messages   []gerrit.MessageInfo
 				chErr      error
 				diffErr    error
 				commentErr error
-				msgErr     error
 			)
 
 			var wg sync.WaitGroup
-			wg.Add(4)
+			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				ch, chErr = client.GetChange(cmd.Context(), changeID)
-			}()
-			go func() {
-				defer wg.Done()
-				diffStr, diffErr = client.GetPatch(cmd.Context(), changeID, "current")
+				ch, chErr = client.GetChangeDetail(cmd.Context(), changeID)
 			}()
 			go func() {
 				defer wg.Done()
 				byPath, commentErr = client.GetAllComments(cmd.Context(), changeID)
 			}()
-			go func() {
-				defer wg.Done()
-				messages, msgErr = client.GetMessages(cmd.Context(), changeID)
-			}()
+			if !noDiff {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					diffStr, diffErr = client.GetPatch(cmd.Context(), changeID, rev)
+				}()
+			}
 			wg.Wait()
 
 			if chErr != nil {
@@ -82,51 +109,166 @@ func newShowCmd(env *Env) *cobra.Command {
 			if commentErr != nil {
 				return commentErr
 			}
-			if msgErr != nil {
-				return msgErr
-			}
-
-			reviewers := ch.Reviewers["REVIEWER"]
-			ccs := ch.Reviewers["CC"]
-			if len(reviewers) == 0 && len(ccs) == 0 {
-				if detailed, err := client.ListChanges(cmd.Context(), fmt.Sprintf("change:%d", ch.Number)); err == nil && len(detailed) > 0 {
-					for _, cand := range detailed {
-						if cand.Number == ch.Number {
-							reviewers = cand.Reviewers["REVIEWER"]
-							ccs = cand.Reviewers["CC"]
-							break
-						}
-					}
-				}
-			}
 
 			comments := gerrit.FlattenComments(byPath)
 			sort.SliceStable(comments, func(i, j int) bool {
 				return comments[i].Updated < comments[j].Updated
 			})
+			messages := gerrit.FilterMeaningfulMessages(ch.Messages)
 			sort.SliceStable(messages, func(i, j int) bool {
 				return messages[i].Date < messages[j].Date
 			})
 			withCtx := fetchCommentsWithContext(cmd.Context(), client, changeID, comments)
 
+			data := showData{
+				ch:       ch,
+				diff:     diffStr,
+				showDiff: !noDiff,
+				comments: withCtx,
+				messages: messages,
+			}
 			switch {
 			case jsonOut:
-				renderShowJSON(env, ch, reviewers, ccs, diffStr, withCtx, messages)
+				renderShowJSON(env, data)
 			case xmlOut:
-				renderShowXML(env, ch, reviewers, ccs, diffStr, withCtx, messages)
+				renderShowXML(env, data)
 			default:
-				renderShowPretty(env, ch, reviewers, ccs, diffStr, withCtx, messages)
+				renderShowPretty(env, data)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
+	cmd.Flags().BoolVar(&noDiff, "no-diff", false, "Skip fetching and printing the diff")
+	cmd.Flags().IntVar(&patchset, "patchset", 0, "Patchset number whose diff to show (default: current)")
 	setXMLTag(cmd, "show_result")
 	return cmd
 }
 
-func renderShowPretty(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.AccountInfo, diffStr string, comments []output.CommentWithContext, messages []gerrit.MessageInfo) {
+// summarizeLabels returns labels that have a score or votes, sorted by name.
+func summarizeLabels(labels map[string]*gerrit.LabelInfo) []labelSummary {
+	names := make([]string, 0, len(labels))
+	for name := range labels {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var out []labelSummary
+	for _, name := range names {
+		l := labels[name]
+		if l == nil {
+			continue
+		}
+		var votes []labelVote
+		score := 0
+		for _, a := range l.All {
+			if a.Value == 0 {
+				continue
+			}
+			votes = append(votes, labelVote{Name: a.Label(), Value: a.Value})
+			if abs(a.Value) > abs(score) {
+				score = a.Value
+			}
+		}
+		if len(votes) == 0 {
+			if s, ok := l.Score(); ok && s != 0 {
+				score = s
+				if holder := labelHolder(l); holder != nil {
+					votes = append(votes, labelVote{Name: holder.Label(), Value: s})
+				}
+			}
+		}
+		if score == 0 && len(votes) == 0 {
+			continue
+		}
+		out = append(out, labelSummary{Name: name, Score: score, Votes: votes})
+	}
+	return out
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+func labelHolder(l *gerrit.LabelInfo) *gerrit.AccountInfo {
+	for _, a := range []*gerrit.AccountInfo{l.Approved, l.Rejected, l.Recommended, l.Disliked} {
+		if a != nil {
+			return a
+		}
+	}
+	return nil
+}
+
+func formatLabelsPretty(labels []labelSummary) string {
+	parts := make([]string, 0, len(labels))
+	for _, l := range labels {
+		entry := fmt.Sprintf("%s: %+d", l.Name, l.Score)
+		if len(l.Votes) > 0 {
+			names := make([]string, 0, len(l.Votes))
+			for _, v := range l.Votes {
+				names = append(names, v.Name)
+			}
+			entry += fmt.Sprintf(" (%s)", strings.Join(names, ", "))
+		}
+		parts = append(parts, entry)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func submitRequirementSymbol(status string) string {
+	switch status {
+	case "SATISFIED", "OVERRIDDEN":
+		return "✓"
+	case "UNSATISFIED", "ERROR":
+		return "✗"
+	case "NOT_APPLICABLE":
+		return "–"
+	default:
+		return "?"
+	}
+}
+
+func submitRequirementErrorMessage(sr gerrit.SubmitRequirementResultInfo) string {
+	if sr.SubmittabilityExpressionResult != nil && sr.SubmittabilityExpressionResult.ErrorMessage != "" {
+		return sr.SubmittabilityExpressionResult.ErrorMessage
+	}
+	return ""
+}
+
+func isFailingSubmitRequirement(sr gerrit.SubmitRequirementResultInfo) bool {
+	return sr.Status == "UNSATISFIED" || sr.Status == "ERROR"
+}
+
+func sortedAttentionEntries(m map[string]gerrit.AttentionSetEntry) []gerrit.AttentionSetEntry {
+	entries := make([]gerrit.AttentionSetEntry, 0, len(m))
+	for _, e := range m {
+		entries = append(entries, e)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		li, lj := entries[i].Account.Label(), entries[j].Account.Label()
+		if li != lj {
+			return li < lj
+		}
+		return entries[i].Account.AccountID < entries[j].Account.AccountID
+	})
+	return entries
+}
+
+func patchsetCounts(ch *gerrit.ChangeInfo) (current, total int) {
+	current = ch.CurrentPatchSetNumber()
+	total = len(ch.Revisions)
+	if total == 0 {
+		total = current
+	}
+	return current, total
+}
+
+func renderShowPretty(env *Env, d showData) {
+	ch := d.ch
 	s := env.outStyle()
 	env.println(strings.Repeat("━", 80))
 	env.printf("📋 Change %d: %s\n", ch.Number, ch.Subject)
@@ -139,6 +281,9 @@ func renderShowPretty(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.A
 	env.printf("   Status: %s\n", ch.Status)
 	if ch.Topic != "" {
 		env.printf("   Topic: %s\n", ch.Topic)
+	}
+	if current, total := patchsetCounts(ch); current > 0 {
+		env.printf("   Patchset: %d (%d total)\n", current, total)
 	}
 	ownerLabel := "Unknown"
 	if ch.Owner != nil {
@@ -155,6 +300,27 @@ func renderShowPretty(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.A
 	}
 	env.printf("   Created: %s\n", created)
 	env.printf("   Updated: %s\n", updated)
+	if ch.WorkInProgress {
+		env.println("   Work in progress: yes")
+	}
+	if ch.IsPrivate {
+		env.println("   Private: yes")
+	}
+	if ch.Submittable != nil {
+		if *ch.Submittable {
+			env.println("   Submittable: yes")
+		} else {
+			env.println("   Submittable: no")
+		}
+	}
+	if ch.UnresolvedCommentCount != nil {
+		env.printf("   Unresolved comments: %d\n", *ch.UnresolvedCommentCount)
+	}
+	if len(ch.Hashtags) > 0 {
+		env.printf("   Hashtags: %s\n", strings.Join(ch.Hashtags, ", "))
+	}
+	reviewers := ch.Reviewers["REVIEWER"]
+	ccs := ch.Reviewers["CC"]
 	if len(reviewers) > 0 {
 		labels := make([]string, len(reviewers))
 		for i, r := range reviewers {
@@ -169,25 +335,60 @@ func renderShowPretty(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.A
 		}
 		env.printf("   CCs: %s\n", strings.Join(labels, ", "))
 	}
+	if labels := summarizeLabels(ch.Labels); len(labels) > 0 {
+		env.printf("   Labels: %s\n", formatLabelsPretty(labels))
+	}
 	env.printf("   Change-Id: %s\n", ch.ChangeID)
 	env.println("")
 
-	env.println("🔍 Diff:")
-	env.println(strings.Repeat("─", 40))
-	env.println(output.FormatDiffPretty(s, diffStr))
-	env.println("")
-
-	if len(comments) > 0 {
-		env.println("💬 Inline Comments:")
-		env.println(strings.Repeat("─", 40))
-		env.println(output.FormatCommentsPretty(s, comments))
+	if len(ch.SubmitRequirements) > 0 {
+		env.println("✅ Submit Requirements:")
+		for _, sr := range ch.SubmitRequirements {
+			line := fmt.Sprintf("   %s %s", submitRequirementSymbol(sr.Status), sr.Name)
+			if isFailingSubmitRequirement(sr) {
+				detail := submitRequirementErrorMessage(sr)
+				if detail == "" {
+					detail = sr.Description
+				}
+				if detail != "" {
+					line += ": " + detail
+				}
+			}
+			env.println(line)
+		}
 		env.println("")
 	}
 
-	if len(messages) > 0 {
+	if len(ch.AttentionSet) > 0 {
+		env.println("👀 Attention Set:")
+		for _, e := range sortedAttentionEntries(ch.AttentionSet) {
+			line := "   " + e.Account.Label()
+			if e.Reason != "" {
+				line += ": " + e.Reason
+			}
+			env.println(line)
+		}
+		env.println("")
+	}
+
+	if d.showDiff {
+		env.println("🔍 Diff:")
+		env.println(strings.Repeat("─", 40))
+		env.println(output.FormatDiffPretty(s, d.diff))
+		env.println("")
+	}
+
+	if len(d.comments) > 0 {
+		env.println("💬 Inline Comments:")
+		env.println(strings.Repeat("─", 40))
+		env.println(output.FormatCommentsPretty(s, d.comments))
+		env.println("")
+	}
+
+	if len(d.messages) > 0 {
 		env.println("📝 Review Activity:")
 		env.println(strings.Repeat("─", 40))
-		for _, m := range messages {
+		for _, m := range d.messages {
 			clean := strings.TrimSpace(m.Message)
 			if len(clean) < 10 && (strings.Contains(clean, "Build") || strings.Contains(clean, "Patch")) {
 				continue
@@ -201,7 +402,7 @@ func renderShowPretty(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.A
 		}
 	}
 
-	if len(comments) == 0 && len(messages) == 0 {
+	if len(d.comments) == 0 && len(d.messages) == 0 {
 		env.println("💬 Comments & Activity:")
 		env.println(strings.Repeat("─", 40))
 		env.println("No comments or review activity found.")
@@ -225,7 +426,39 @@ func accountToMap(a gerrit.AccountInfo) map[string]any {
 	return m
 }
 
-func renderShowJSON(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.AccountInfo, diffStr string, comments []output.CommentWithContext, messages []gerrit.MessageInfo) {
+func submitRequirementsToMaps(srs []gerrit.SubmitRequirementResultInfo) []map[string]any {
+	out := make([]map[string]any, 0, len(srs))
+	for _, sr := range srs {
+		m := map[string]any{"name": sr.Name, "status": sr.Status}
+		if sr.Description != "" {
+			m["description"] = sr.Description
+		}
+		if msg := submitRequirementErrorMessage(sr); msg != "" {
+			m["error_message"] = msg
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func attentionSetToMaps(m map[string]gerrit.AttentionSetEntry) []map[string]any {
+	entries := sortedAttentionEntries(m)
+	out := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		item := map[string]any{"account": accountToMap(e.Account)}
+		if e.Reason != "" {
+			item["reason"] = e.Reason
+		}
+		if e.LastUpdate != "" {
+			item["last_update"] = e.LastUpdate
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func renderShowJSON(env *Env, d showData) {
+	ch := d.ch
 	owner := map[string]any{}
 	if ch.Owner != nil {
 		if ch.Owner.Name != "" {
@@ -235,6 +468,8 @@ func renderShowJSON(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acc
 			owner["email"] = ch.Owner.Email
 		}
 	}
+	reviewers := ch.Reviewers["REVIEWER"]
+	ccs := ch.Reviewers["CC"]
 	revList := make([]map[string]any, 0, len(reviewers))
 	for _, r := range reviewers {
 		revList = append(revList, accountToMap(r))
@@ -245,15 +480,21 @@ func renderShowJSON(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acc
 	}
 
 	changeMap := map[string]any{
-		"id":        ch.ChangeID,
-		"number":    ch.Number,
-		"subject":   ch.Subject,
-		"status":    ch.Status,
-		"project":   ch.Project,
-		"branch":    ch.Branch,
-		"owner":     owner,
-		"reviewers": revList,
-		"ccs":       ccList,
+		"id":               ch.ChangeID,
+		"number":           ch.Number,
+		"subject":          ch.Subject,
+		"status":           ch.Status,
+		"project":          ch.Project,
+		"branch":           ch.Branch,
+		"owner":            owner,
+		"reviewers":        revList,
+		"ccs":              ccList,
+		"work_in_progress": ch.WorkInProgress,
+		"is_private":       ch.IsPrivate,
+	}
+	if current, total := patchsetCounts(ch); current > 0 {
+		changeMap["patchset"] = current
+		changeMap["patchsets"] = total
 	}
 	if ch.Topic != "" {
 		changeMap["topic"] = ch.Topic
@@ -264,9 +505,27 @@ func renderShowJSON(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acc
 	if ch.Updated != "" {
 		changeMap["updated"] = ch.Updated
 	}
+	if ch.Submittable != nil {
+		changeMap["submittable"] = *ch.Submittable
+	}
+	if ch.UnresolvedCommentCount != nil {
+		changeMap["unresolved_comment_count"] = *ch.UnresolvedCommentCount
+	}
+	if len(ch.Hashtags) > 0 {
+		changeMap["hashtags"] = ch.Hashtags
+	}
+	if labels := summarizeLabels(ch.Labels); len(labels) > 0 {
+		changeMap["labels"] = labels
+	}
+	if len(ch.SubmitRequirements) > 0 {
+		changeMap["submit_requirements"] = submitRequirementsToMaps(ch.SubmitRequirements)
+	}
+	if len(ch.AttentionSet) > 0 {
+		changeMap["attention_set"] = attentionSetToMaps(ch.AttentionSet)
+	}
 
-	commentList := make([]map[string]any, 0, len(comments))
-	for _, item := range comments {
+	commentList := make([]map[string]any, 0, len(d.comments))
+	for _, item := range d.comments {
 		c := item.Comment
 		cm := map[string]any{
 			"id":      c.ID,
@@ -305,8 +564,8 @@ func renderShowJSON(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acc
 		commentList = append(commentList, cm)
 	}
 
-	msgList := make([]map[string]any, 0, len(messages))
-	for _, m := range messages {
+	msgList := make([]map[string]any, 0, len(d.messages))
+	for _, m := range d.messages {
 		mm := map[string]any{
 			"id":      m.ID,
 			"date":    m.Date,
@@ -327,13 +586,74 @@ func renderShowJSON(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acc
 	env.println(output.JSON(map[string]any{
 		"status":   "success",
 		"change":   changeMap,
-		"diff":     diffStr,
+		"diff":     d.diff,
 		"comments": commentList,
 		"messages": msgList,
 	}))
 }
 
-func renderShowXML(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.AccountInfo, diffStr string, comments []output.CommentWithContext, messages []gerrit.MessageInfo) {
+func writeLabelsXML(b *strings.Builder, labels []labelSummary) {
+	b.WriteString("    <labels>\n")
+	for _, l := range labels {
+		b.WriteString("      <label>\n")
+		fmt.Fprintf(b, "        <name>%s</name>\n", output.CDATA(l.Name))
+		fmt.Fprintf(b, "        <score>%d</score>\n", l.Score)
+		b.WriteString("        <votes>\n")
+		for _, v := range l.Votes {
+			b.WriteString("          <vote>\n")
+			fmt.Fprintf(b, "            <name>%s</name>\n", output.CDATA(v.Name))
+			fmt.Fprintf(b, "            <value>%d</value>\n", v.Value)
+			b.WriteString("          </vote>\n")
+		}
+		b.WriteString("        </votes>\n")
+		b.WriteString("      </label>\n")
+	}
+	b.WriteString("    </labels>\n")
+}
+
+func writeSubmitRequirementsXML(b *strings.Builder, srs []gerrit.SubmitRequirementResultInfo) {
+	b.WriteString("    <submit_requirements>\n")
+	for _, sr := range srs {
+		b.WriteString("      <submit_requirement>\n")
+		fmt.Fprintf(b, "        <name>%s</name>\n", output.CDATA(sr.Name))
+		fmt.Fprintf(b, "        <status>%s</status>\n", output.EscapeXML(sr.Status))
+		if sr.Description != "" {
+			fmt.Fprintf(b, "        <description>%s</description>\n", output.CDATA(sr.Description))
+		}
+		if msg := submitRequirementErrorMessage(sr); msg != "" {
+			fmt.Fprintf(b, "        <error_message>%s</error_message>\n", output.CDATA(msg))
+		}
+		b.WriteString("      </submit_requirement>\n")
+	}
+	b.WriteString("    </submit_requirements>\n")
+}
+
+func writeAttentionSetXML(b *strings.Builder, m map[string]gerrit.AttentionSetEntry) {
+	b.WriteString("    <attention_set>\n")
+	for _, e := range sortedAttentionEntries(m) {
+		b.WriteString("      <user>\n")
+		if e.Account.AccountID != 0 {
+			fmt.Fprintf(b, "        <account_id>%d</account_id>\n", e.Account.AccountID)
+		}
+		if e.Account.Name != "" {
+			fmt.Fprintf(b, "        <name>%s</name>\n", output.CDATA(e.Account.Name))
+		}
+		if e.Account.Email != "" {
+			fmt.Fprintf(b, "        <email>%s</email>\n", output.EscapeXML(e.Account.Email))
+		}
+		if e.Account.Username != "" {
+			fmt.Fprintf(b, "        <username>%s</username>\n", output.EscapeXML(e.Account.Username))
+		}
+		if e.Reason != "" {
+			fmt.Fprintf(b, "        <reason>%s</reason>\n", output.CDATA(e.Reason))
+		}
+		b.WriteString("      </user>\n")
+	}
+	b.WriteString("    </attention_set>\n")
+}
+
+func renderShowXML(env *Env, d showData) {
+	ch := d.ch
 	var b strings.Builder
 	b.WriteString(output.XMLHeader + "\n")
 	b.WriteString("<show_result>\n")
@@ -359,6 +679,8 @@ func renderShowXML(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acco
 	}
 	b.WriteString("    </owner>\n")
 
+	reviewers := ch.Reviewers["REVIEWER"]
+	ccs := ch.Reviewers["CC"]
 	b.WriteString("    <reviewers>\n")
 	fmt.Fprintf(&b, "      <count>%d</count>\n", len(reviewers))
 	for _, r := range reviewers {
@@ -400,12 +722,40 @@ func renderShowXML(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acco
 	b.WriteString("    </ccs>\n")
 	fmt.Fprintf(&b, "    <created>%s</created>\n", output.EscapeXML(ch.Created))
 	fmt.Fprintf(&b, "    <updated>%s</updated>\n", output.EscapeXML(ch.Updated))
+	if current, total := patchsetCounts(ch); current > 0 {
+		fmt.Fprintf(&b, "    <patchset>%d</patchset>\n", current)
+		fmt.Fprintf(&b, "    <patchsets>%d</patchsets>\n", total)
+	}
+	fmt.Fprintf(&b, "    <work_in_progress>%t</work_in_progress>\n", ch.WorkInProgress)
+	fmt.Fprintf(&b, "    <is_private>%t</is_private>\n", ch.IsPrivate)
+	if ch.Submittable != nil {
+		fmt.Fprintf(&b, "    <submittable>%t</submittable>\n", *ch.Submittable)
+	}
+	if ch.UnresolvedCommentCount != nil {
+		fmt.Fprintf(&b, "    <unresolved_comment_count>%d</unresolved_comment_count>\n", *ch.UnresolvedCommentCount)
+	}
+	if len(ch.Hashtags) > 0 {
+		b.WriteString("    <hashtags>\n")
+		for _, t := range ch.Hashtags {
+			fmt.Fprintf(&b, "      <hashtag>%s</hashtag>\n", output.CDATA(t))
+		}
+		b.WriteString("    </hashtags>\n")
+	}
+	if labels := summarizeLabels(ch.Labels); len(labels) > 0 {
+		writeLabelsXML(&b, labels)
+	}
+	if len(ch.SubmitRequirements) > 0 {
+		writeSubmitRequirementsXML(&b, ch.SubmitRequirements)
+	}
+	if len(ch.AttentionSet) > 0 {
+		writeAttentionSetXML(&b, ch.AttentionSet)
+	}
 	b.WriteString("  </change>\n")
-	fmt.Fprintf(&b, "  <diff>%s</diff>\n", output.CDATA(diffStr))
+	fmt.Fprintf(&b, "  <diff>%s</diff>\n", output.CDATA(d.diff))
 
 	b.WriteString("  <comments>\n")
-	fmt.Fprintf(&b, "    <count>%d</count>\n", len(comments))
-	for _, item := range comments {
+	fmt.Fprintf(&b, "    <count>%d</count>\n", len(d.comments))
+	for _, item := range d.comments {
 		c := item.Comment
 		b.WriteString("    <comment>\n")
 		if c.ID != "" {
@@ -450,13 +800,34 @@ func renderShowXML(env *Env, ch *gerrit.ChangeInfo, reviewers, ccs []gerrit.Acco
 		if c.Unresolved != nil {
 			fmt.Fprintf(&b, "      <unresolved>%t</unresolved>\n", *c.Unresolved)
 		}
+		if item.Context.HasContent() {
+			b.WriteString("      <diff_context>\n")
+			if len(item.Context.Before) > 0 {
+				b.WriteString("        <before>\n")
+				for _, l := range item.Context.Before {
+					fmt.Fprintf(&b, "          <line>%s</line>\n", output.CDATA(l))
+				}
+				b.WriteString("        </before>\n")
+			}
+			if item.Context.Line != "" {
+				fmt.Fprintf(&b, "        <target_line>%s</target_line>\n", output.CDATA(item.Context.Line))
+			}
+			if len(item.Context.After) > 0 {
+				b.WriteString("        <after>\n")
+				for _, l := range item.Context.After {
+					fmt.Fprintf(&b, "          <line>%s</line>\n", output.CDATA(l))
+				}
+				b.WriteString("        </after>\n")
+			}
+			b.WriteString("      </diff_context>\n")
+		}
 		b.WriteString("    </comment>\n")
 	}
 	b.WriteString("  </comments>\n")
 
 	b.WriteString("  <messages>\n")
-	fmt.Fprintf(&b, "    <count>%d</count>\n", len(messages))
-	for _, m := range messages {
+	fmt.Fprintf(&b, "    <count>%d</count>\n", len(d.messages))
+	for _, m := range d.messages {
 		b.WriteString("    <message>\n")
 		fmt.Fprintf(&b, "      <id>%s</id>\n", output.EscapeXML(m.ID))
 		if m.Author != nil && m.Author.Name != "" {
