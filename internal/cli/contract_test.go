@@ -72,9 +72,11 @@ func TestAllCommandsHelpAndFlagHygiene(t *testing.T) {
 		if hasJSON && hasXML {
 			t.Run("mutually-exclusive/"+name, func(t *testing.T) {
 				args := append([]string(nil), tokens...)
-				if c.Args != nil && c.Args(c, nil) != nil {
-					args = append(args, "arg1")
+				var posArgs []string
+				for i := 1; i <= 4 && c.Args != nil && c.Args(c, posArgs) != nil; i++ {
+					posArgs = append(posArgs, "arg"+string(rune('0'+i)))
 				}
+				args = append(args, posArgs...)
 				args = append(args, "--json", "--xml")
 				r := runCLI(t, "", "", args...)
 				r.wantCode(t, apperr.ExitUsage)

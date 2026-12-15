@@ -14,6 +14,14 @@ import (
 )
 
 func attachProjectsAdminCmds(projectsCmd *cobra.Command, env *Env) {
+	if projectsCmd == nil {
+		return
+	}
+	for _, sub := range projectsCmd.Commands() {
+		if sub.Name() == "branches" {
+			return
+		}
+	}
 	projectsCmd.AddCommand(
 		newProjectsGetCmd(env),
 		newProjectsCreateCmd(env),

@@ -343,6 +343,11 @@ AUTO-DETECTION
 		newGroupsCmd(env),
 		newGroupsShowCmd(env),
 		newGroupsMembersCmd(env),
+		newAccountsCmd(env),
+		newAccessCmd(env),
+		newConfigCmd(env),
+		newPluginsCmd(env),
+		newAPICmd(env),
 		newRetriggerCmd(env),
 		newBuildStatusCmd(env),
 		newExtractURLCmd(env),
@@ -358,6 +363,7 @@ AUTO-DETECTION
 		newAnalyzeCmd(env),
 		newUpdateCmd(env),
 	)
+	attachChangesExtCmds(root, env)
 
 	root.InitDefaultCompletionCmd()
 	return root

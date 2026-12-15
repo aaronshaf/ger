@@ -95,6 +95,7 @@ func newProjectsCmd(env *Env) *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "projects_result")
+	attachProjectsAdminCmds(cmd, env)
 	return cmd
 }
 
@@ -204,6 +205,7 @@ func newGroupsCmd(env *Env) *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "groups_result")
+	attachGroupsAdminCmds(cmd, env)
 	return cmd
 }
 

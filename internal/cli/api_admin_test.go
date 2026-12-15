@@ -108,7 +108,6 @@ func runAdmin(t *testing.T, stdin io.Reader, workDir string, args ...string) cli
 	var out, errb bytes.Buffer
 	env := &Env{Stdin: stdin, Stdout: &out, Stderr: &errb, WorkDir: workDir, Version: "test"}
 	root := newRoot(env)
-	root.AddCommand(newAPICmd(env), newAccessCmd(env), newConfigCmd(env), newPluginsCmd(env))
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
