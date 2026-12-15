@@ -17,6 +17,8 @@ type listOpts struct {
 	limit       int
 	detailed    bool
 	reviewer    bool
+	attention   bool
+	noWip       bool
 	allVerified bool
 	filter      string
 	jsonOut     bool
@@ -37,6 +39,7 @@ func newListCmd(env *Env) *cobra.Command {
 	cmd.Flags().IntVarP(&opts.limit, "limit", "n", 25, "Maximum number of changes to show")
 	cmd.Flags().BoolVar(&opts.detailed, "detailed", false, "Show detailed information for each change")
 	cmd.Flags().BoolVar(&opts.reviewer, "reviewer", false, "Show changes where you are a reviewer")
+	addListTriageFlags(cmd, &opts)
 	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&opts.xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "list_result")
@@ -56,6 +59,7 @@ func newMineCmd(env *Env) *cobra.Command {
 	cmd.Flags().StringVar(&opts.status, "status", "open", "Filter by status: open, merged, abandoned")
 	cmd.Flags().IntVarP(&opts.limit, "limit", "n", 25, "Maximum number of changes to show")
 	cmd.Flags().BoolVar(&opts.detailed, "detailed", false, "Show detailed information for each change")
+	addListTriageFlags(cmd, &opts)
 	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&opts.xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "list_result")
@@ -78,6 +82,8 @@ func newReviewerListCmd(env *Env, name, short string) *cobra.Command {
 	cmd.Flags().IntVarP(&opts.limit, "limit", "n", 25, "Maximum number of changes to show")
 	cmd.Flags().BoolVar(&opts.detailed, "detailed", false, "Show detailed information for each change")
 	cmd.Flags().BoolVar(&opts.allVerified, "all-verified", false, "Include all verification states")
+	_ = cmd.Flags().MarkHidden("all-verified")
+	addListTriageFlags(cmd, &opts)
 	cmd.Flags().StringVarP(&opts.filter, "filter", "f", "", "Append custom Gerrit query syntax")
 	cmd.Flags().BoolVar(&opts.jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&opts.xmlOut, "xml", false, "XML output for LLM consumption")
@@ -91,6 +97,11 @@ func newIncomingCmd(env *Env) *cobra.Command {
 
 func newTeamCmd(env *Env) *cobra.Command {
 	return newReviewerListCmd(env, "team", `Show changes where you are a reviewer or CC'd (alias for "ger list --reviewer")`)
+}
+
+func addListTriageFlags(cmd *cobra.Command, opts *listOpts) {
+	cmd.Flags().BoolVar(&opts.attention, "attention", false, "Filter to changes in your attention set")
+	cmd.Flags().BoolVar(&opts.noWip, "no-wip", false, "Exclude work-in-progress changes")
 }
 
 func runList(cmd *cobra.Command, env *Env, opts listOpts) error {
@@ -111,16 +122,23 @@ func runList(cmd *cobra.Command, env *Env, opts listOpts) error {
 	}
 	user := cfg.Username
 	var query string
-	if opts.reviewer {
+	switch {
+	case opts.attention:
+		query = fmt.Sprintf("attention:%s status:%s", user, status)
+	case opts.reviewer:
 		query = fmt.Sprintf("(reviewer:%s OR cc:%s) status:%s", user, user, status)
-	} else {
+	default:
 		query = fmt.Sprintf("owner:%s status:%s", user, status)
+	}
+	if opts.noWip {
+		query += " -is:wip"
 	}
 	if opts.filter != "" {
 		query += " " + opts.filter
 	}
+	_ = opts.allVerified
 
-	changes, err := client.ListChanges(cmd.Context(), query)
+	changes, err := client.ListChangesWithLimit(cmd.Context(), query, limit)
 	if err != nil {
 		return err
 	}
@@ -132,24 +150,7 @@ func runList(cmd *cobra.Command, env *Env, opts listOpts) error {
 	case opts.jsonOut:
 		items := make([]map[string]any, 0, len(changes))
 		for _, c := range changes {
-			m := map[string]any{
-				"number":    c.Number,
-				"subject":   c.Subject,
-				"project":   c.Project,
-				"branch":    c.Branch,
-				"status":    c.Status,
-				"change_id": c.ChangeID,
-			}
-			if c.Updated != "" {
-				m["updated"] = c.Updated
-			}
-			if c.Owner != nil && c.Owner.Name != "" {
-				m["owner"] = c.Owner.Name
-			}
-			if len(c.Labels) > 0 {
-				m["labels"] = c.Labels
-			}
-			items = append(items, m)
+			items = append(items, listChangeJSON(c))
 		}
 		env.println(output.JSON(map[string]any{
 			"status":  "success",
@@ -160,20 +161,7 @@ func runList(cmd *cobra.Command, env *Env, opts listOpts) error {
 		env.println(output.XMLHeader)
 		env.printf(`<changes count="%d">`+"\n", len(changes))
 		for _, c := range changes {
-			env.println("  <change>")
-			env.printf("    <number>%d</number>\n", c.Number)
-			env.printf("    <subject>%s</subject>\n", output.CDATA(c.Subject))
-			env.printf("    <project>%s</project>\n", output.EscapeXML(c.Project))
-			env.printf("    <branch>%s</branch>\n", output.EscapeXML(c.Branch))
-			env.printf("    <status>%s</status>\n", output.EscapeXML(c.Status))
-			env.printf("    <change_id>%s</change_id>\n", output.EscapeXML(c.ChangeID))
-			if c.Updated != "" {
-				env.printf("    <updated>%s</updated>\n", output.EscapeXML(c.Updated))
-			}
-			if c.Owner != nil && c.Owner.Name != "" {
-				env.printf("    <owner>%s</owner>\n", output.EscapeXML(c.Owner.Name))
-			}
-			env.println("  </change>")
+			writeListChangeXML(env, c)
 		}
 		env.println("</changes>")
 	default:
@@ -195,9 +183,148 @@ func runList(cmd *cobra.Command, env *Env, opts listOpts) error {
 			}
 			return nil
 		}
-		renderListTable(env, s, changes, opts.reviewer)
+		renderListTable(env, s, changes, user, opts.reviewer)
 	}
 	return nil
+}
+
+func listChangeJSON(c gerrit.ChangeInfo) map[string]any {
+	m := map[string]any{
+		"number":    c.Number,
+		"subject":   c.Subject,
+		"project":   c.Project,
+		"branch":    c.Branch,
+		"status":    c.Status,
+		"change_id": c.ChangeID,
+	}
+	if c.Updated != "" {
+		m["updated"] = c.Updated
+	}
+	if c.Owner != nil && c.Owner.Name != "" {
+		m["owner"] = c.Owner.Name
+	}
+	if len(c.Labels) > 0 {
+		m["labels"] = c.Labels
+	}
+	if c.WorkInProgress {
+		m["work_in_progress"] = true
+	}
+	if c.Submittable != nil {
+		m["submittable"] = *c.Submittable
+	}
+	if c.UnresolvedCommentCount != nil {
+		m["unresolved_comment_count"] = *c.UnresolvedCommentCount
+	}
+	if c.Insertions != 0 {
+		m["insertions"] = c.Insertions
+	}
+	if c.Deletions != 0 {
+		m["deletions"] = c.Deletions
+	}
+	if c.Topic != "" {
+		m["topic"] = c.Topic
+	}
+	if len(c.Hashtags) > 0 {
+		m["hashtags"] = c.Hashtags
+	}
+	if ps := c.CurrentPatchSetNumber(); ps > 0 {
+		m["current_patchset"] = ps
+	}
+	if names := attentionAccountNames(c); len(names) > 0 {
+		m["attention"] = names
+	}
+	return m
+}
+
+func writeListChangeXML(env *Env, c gerrit.ChangeInfo) {
+	env.println("  <change>")
+	env.printf("    <number>%d</number>\n", c.Number)
+	env.printf("    <subject>%s</subject>\n", output.CDATA(c.Subject))
+	env.printf("    <project>%s</project>\n", output.EscapeXML(c.Project))
+	env.printf("    <branch>%s</branch>\n", output.EscapeXML(c.Branch))
+	env.printf("    <status>%s</status>\n", output.EscapeXML(c.Status))
+	env.printf("    <change_id>%s</change_id>\n", output.EscapeXML(c.ChangeID))
+	if c.Updated != "" {
+		env.printf("    <updated>%s</updated>\n", output.EscapeXML(c.Updated))
+	}
+	if c.Owner != nil && c.Owner.Name != "" {
+		env.printf("    <owner>%s</owner>\n", output.EscapeXML(c.Owner.Name))
+	}
+	if c.WorkInProgress {
+		env.println("    <work_in_progress>true</work_in_progress>")
+	}
+	if c.Submittable != nil {
+		env.printf("    <submittable>%t</submittable>\n", *c.Submittable)
+	}
+	if c.UnresolvedCommentCount != nil {
+		env.printf("    <unresolved_comment_count>%d</unresolved_comment_count>\n", *c.UnresolvedCommentCount)
+	}
+	if c.Topic != "" {
+		env.printf("    <topic>%s</topic>\n", output.EscapeXML(c.Topic))
+	}
+	if ps := c.CurrentPatchSetNumber(); ps > 0 {
+		env.printf("    <current_patchset>%d</current_patchset>\n", ps)
+	}
+	env.println("  </change>")
+}
+
+func attentionAccountNames(ch gerrit.ChangeInfo) []string {
+	if len(ch.AttentionSet) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(ch.AttentionSet))
+	for k := range ch.AttentionSet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		ent := ch.AttentionSet[k]
+		name := ent.Account.Username
+		if name == "" {
+			name = ent.Account.Name
+		}
+		if name == "" {
+			name = ent.Account.Email
+		}
+		if name == "" {
+			name = k
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+func userInAttentionSet(ch gerrit.ChangeInfo, username string) bool {
+	if username == "" || len(ch.AttentionSet) == 0 {
+		return false
+	}
+	for _, ent := range ch.AttentionSet {
+		acct := ent.Account
+		if strings.EqualFold(acct.Username, username) ||
+			strings.EqualFold(acct.Email, username) ||
+			strings.EqualFold(acct.Name, username) {
+			return true
+		}
+	}
+	return false
+}
+
+func listTriageBadges(s output.Styler, ch gerrit.ChangeInfo, username string) string {
+	var parts []string
+	if ch.WorkInProgress {
+		parts = append(parts, s.Yellow("[WIP]"))
+	}
+	if userInAttentionSet(ch, username) {
+		parts = append(parts, s.BoldYellow("★"))
+	}
+	if ch.UnresolvedCommentCount != nil && *ch.UnresolvedCommentCount > 0 {
+		parts = append(parts, fmt.Sprintf("💬%d", *ch.UnresolvedCommentCount))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, " ") + " "
 }
 
 func fmtCR(s output.Styler, l *gerrit.LabelInfo) string {
@@ -248,7 +375,7 @@ func fmtLabelScore(s output.Styler, l *gerrit.LabelInfo) string {
 	return s.Red(strconv.Itoa(score))
 }
 
-func renderListTable(env *Env, s output.Styler, changes []gerrit.ChangeInfo, showOwner bool) {
+func renderListTable(env *Env, s output.Styler, changes []gerrit.ChangeInfo, username string, showOwner bool) {
 	const (
 		colChange      = 8
 		colSubjectMine = 58
@@ -293,7 +420,9 @@ func renderListTable(env *Env, s output.Styler, changes []gerrit.ChangeInfo, sho
 
 	for _, ch := range changes {
 		num := s.Cyan(output.PadRight(strconv.Itoa(ch.Number), colChange))
-		subj := output.PadRight(output.Truncate(ch.Subject, colSubject), colSubject)
+		badges := listTriageBadges(s, ch, username)
+		subjText := badges + output.Truncate(ch.Subject, colSubject)
+		subj := output.PadRight(output.Truncate(subjText, colSubject), colSubject)
 		ownerCol := ""
 		if showOwner {
 			owner := "—"
@@ -379,9 +508,12 @@ func newSearchCmd(env *Env) *cobra.Command {
 				q = fmt.Sprintf("%s limit:%d", q, lim)
 			}
 
-			changes, err := client.ListChanges(cmd.Context(), q)
+			changes, err := client.ListChangesWithLimit(cmd.Context(), q, lim)
 			if err != nil {
 				return err
+			}
+			if len(changes) > lim {
+				changes = changes[:lim]
 			}
 
 			type projectGroup struct {
