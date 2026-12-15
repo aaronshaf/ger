@@ -57,7 +57,7 @@ func newFilesCmd(env *Env) *cobra.Command {
 				LinesInserted int    `json:"lines_inserted"`
 				LinesDeleted  int    `json:"lines_deleted"`
 			}
-			var items []fileItem
+			items := make([]fileItem, 0, len(filesMap))
 			for p, info := range filesMap {
 				if gerrit.IsMagicFile(p) {
 					continue

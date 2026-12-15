@@ -291,10 +291,11 @@ OUTPUT FORMATS
 
 AUTO-DETECTION
   Commands that auto-detect from HEAD's Change-Id footer when change-id is omitted:
-    show, diff, revisions, related, comments, comment, review, vote,
-    build-status, topic, hashtags, attention, rebase, extract-url, retrigger,
-    files, reviewers, add-reviewer, remove-reviewer, abandon, restore,
-    set-ready, set-wip, submit, open, failures`,
+    show, diff, cat, revisions, related, comments, comment, drafts, review,
+    vote, build-status, topic, hashtags, attention, rebase, revert, move,
+    cherry-pick, private, extract-url, retrigger, files, reviewers,
+    add-reviewer, remove-reviewer, abandon, restore, set-ready, set-wip,
+    submit, open, failures`,
 	}
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
@@ -308,10 +309,12 @@ AUTO-DETECTION
 		newDoctorCmd(env),
 		newShowCmd(env),
 		newDiffCmd(env),
+		newCatCmd(env),
 		newRevisionsCmd(env),
 		newRelatedCmd(env),
 		newCommentsCmd(env),
 		newCommentCmd(env),
+		newDraftsCmd(env),
 		newReviewCmd(env),
 		newListCmd(env),
 		newMineCmd(env),
@@ -322,7 +325,11 @@ AUTO-DETECTION
 		newRestoreCmd(env),
 		newSetReadyCmd(env),
 		newSetWIPCmd(env),
+		newPrivateCmd(env),
 		newRebaseCmd(env),
+		newRevertCmd(env),
+		newMoveCmd(env),
+		newCherryPickCmd(env),
 		newSubmitCmd(env),
 		newTopicCmd(env),
 		newHashtagsCmd(env),
