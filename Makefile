@@ -8,6 +8,7 @@ MIN_COV ?= 95.0
 FUZZ_TIME ?= 2s
 GERRIT_IMAGE ?= gerritcodereview/gerrit:3.6.8
 GERRIT_PORT ?= 18080
+GERRIT_PORTLESS ?= auto
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ger ./cmd/ger
@@ -47,14 +48,16 @@ pressure:
 	go test -race -count=1 -v ./cmd/ger
 
 gerrit-up:
-	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh up
+	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" GERRIT_PORTLESS="$(GERRIT_PORTLESS)" ./scripts/local-gerrit.sh up
 
 gerrit-down:
 	GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh down
 
 integration-gerrit:
 	@trap 'GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh down' EXIT; \
-	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh up && \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" GERRIT_PORTLESS="$(GERRIT_PORTLESS)" ./scripts/local-gerrit.sh up && \
 	eval "$$(GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh env)" && \
 	go test -tags=integration -race -count=1 -v -run='TestLocalGerritIntegration' ./internal/cli
 
@@ -62,6 +65,8 @@ lint:
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 	go mod tidy -diff
 	go vet ./...
+	go vet -tags=integration ./...
+	go test -tags=integration -c -o /dev/null ./internal/cli
 
 validate: verify
 

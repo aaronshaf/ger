@@ -72,7 +72,9 @@ func gerritAdminAPI(t *testing.T, g localGerritEnv, method, path, body string) [
 	if body != "" {
 		bodyReader = strings.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), method, g.host+path, bodyReader)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, g.host+path, bodyReader)
 	if err != nil {
 		t.Fatalf("build request %s %s: %v", method, path, err)
 	}
@@ -80,7 +82,8 @@ func gerritAdminAPI(t *testing.T, g localGerritEnv, method, path, body string) [
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("request %s %s failed: %v", method, path, err)
 	}
@@ -141,8 +144,12 @@ func setupIsolatedGerritConfig(t *testing.T, g localGerritEnv) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("GER_CONFIG_DIR", filepath.Join(home, ".ger"))
 	t.Setenv("NO_COLOR", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
 	t.Setenv("GERRIT_HOST", "")
 	t.Setenv("GERRIT_USERNAME", "")
 	t.Setenv("GERRIT_PASSWORD", "")
@@ -400,6 +407,22 @@ func TestLocalGerritIntegration(t *testing.T) {
 		assertIntegrationXML(t, rAttXML.stdout)
 
 		runCLI(t, repoDir, "", "attention", "remove", g.reviewer, "--change", changeNum, "--reason", "resolved", "--json").wantCode(t, apperr.ExitOK)
+
+		// Exercise real two-account review using the second local reviewer account ("bob").
+		if g.reviewerPass != "" {
+			t.Run("reviewer incoming and vote", func(t *testing.T) {
+				t.Setenv("GER_CONFIG_DIR", t.TempDir())
+				t.Setenv("GERRIT_HOST", g.host)
+				t.Setenv("GERRIT_USERNAME", g.reviewer)
+				t.Setenv("GERRIT_PASSWORD", g.reviewerPass)
+
+				rInc := runCLI(t, repoDir, "", "incoming", "--json")
+				rInc.wantCode(t, apperr.ExitOK)
+				rInc.wantOut(t, `"feat: add demo greeting"`)
+
+				runCLI(t, repoDir, "", "vote", changeNum, "--code-review", "+1", "--json").wantCode(t, apperr.ExitOK)
+			})
+		}
 	})
 
 	// 7. Patchset 2: amend & push, inter-patchset diff/files/cat, ported comments.

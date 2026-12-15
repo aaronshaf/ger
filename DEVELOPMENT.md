@@ -34,6 +34,10 @@ For manual debugging against a real local PolyGerrit UI and REST API (without ev
 make gerrit-up
 eval "$(./scripts/local-gerrit.sh env)"
 # PolyGerrit UI is at https://ger-gerrit.localhost (via portless when active) or http://127.0.0.1:18080
+# Run the Go integration suite against GER_INTEGRATION_*:
+go test -tags=integration -race -count=1 -v ./internal/cli
+# Or invoke ./ger manually with an empty isolated GER_CONFIG_DIR so ~/.ger/config.json is never read:
+GER_CONFIG_DIR="$(mktemp -d)" GERRIT_HOST="$GER_INTEGRATION_HOST" GERRIT_USERNAME="$GER_INTEGRATION_USERNAME" GERRIT_PASSWORD="$GER_INTEGRATION_PASSWORD" ./ger status
 make gerrit-down
 ```
 
