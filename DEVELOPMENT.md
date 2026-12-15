@@ -18,13 +18,23 @@ internal/fakegerrit/    in-memory Gerrit HTTP test server (synthetic data only)
 ## Common tasks
 
 ```bash
-make build      # static binary ./ger
-make test-race  # full race-enabled unit, contract, pressure, and binary E2E suite
-make cover      # enforce >= 95% statement coverage on production packages
-make fuzz       # run all 11 native Go fuzz targets
-make pressure   # run concurrency, credential non-leakage, adversarial validation, and E2E tests
-make verify     # lint + test-race + cover + fuzz + cross-compile (alias: make validate)
+make build              # static binary ./ger
+make test-race          # full race-enabled unit, contract, pressure, and binary E2E suite
+make cover              # enforce >= 95% statement coverage on production packages
+make fuzz               # run all 11 native Go fuzz targets
+make pressure           # run concurrency, credential non-leakage, adversarial validation, and E2E tests
+make integration-gerrit # boot disposable local Gerrit/PolyGerrit container on 127.0.0.1 and run live E2E tests
+make verify             # lint + test-race + cover + fuzz + cross-compile (alias: make validate)
 golangci-lint run
+```
+
+For manual debugging against a real local PolyGerrit UI and REST API (without ever touching `~/.ger/config.json` or any remote Gerrit server):
+
+```bash
+make gerrit-up
+eval "$(./scripts/local-gerrit.sh env)"
+# PolyGerrit UI is at https://ger-gerrit.localhost (via portless when active) or http://127.0.0.1:18080
+make gerrit-down
 ```
 
 Build with explicit version:

@@ -1,4 +1,4 @@
-.PHONY: build install test test-race cover fuzz pressure lint validate verify clean
+.PHONY: build install test test-race cover fuzz pressure gerrit-up gerrit-down integration-gerrit lint validate verify clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/aaronshaf/ger/internal/cli.Version=$(VERSION)
@@ -6,6 +6,8 @@ PROD_PKGS := ./internal/apperr ./internal/cli ./internal/config ./internal/gerri
 ALL_TEST_PKGS := ./cmd/ger $(PROD_PKGS)
 MIN_COV ?= 95.0
 FUZZ_TIME ?= 2s
+GERRIT_IMAGE ?= gerritcodereview/gerrit:3.6.8
+GERRIT_PORT ?= 18080
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o ger ./cmd/ger
@@ -43,6 +45,18 @@ pressure:
 	go test -race -count=1 -v -run='Pressure' ./internal/gerrit
 	go test -race -count=1 -v -run='Pressure|Adversarial|Credential|Concurrent|Contract|StrictXML|StrictJSON|ExitCode' ./internal/cli
 	go test -race -count=1 -v ./cmd/ger
+
+gerrit-up:
+	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh up
+
+gerrit-down:
+	GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh down
+
+integration-gerrit:
+	@trap 'GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh down' EXIT; \
+	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh up && \
+	eval "$$(GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh env)" && \
+	go test -tags=integration -race -count=1 -v -run='TestLocalGerritIntegration' ./internal/cli
 
 lint:
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)

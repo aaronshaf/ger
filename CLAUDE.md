@@ -11,3 +11,4 @@ for behavior changes.
 - Write to `Env.Stdout` and `Env.Stderr`, never directly to `os.Stdout` or `os.Stderr`.
 - Run `gofmt`, `go vet ./...`, and `go test -race ./...` before committing.
 - Tests and fixtures use synthetic data only.
+- **Never use `~/.ger/config.json` or live credentials to hit a remote Gerrit server during development, debugging, or testing** (even read-only). Use `internal/fakegerrit` for unit/contract tests and `make integration-gerrit` (a disposable local Gerrit/PolyGerrit container on `127.0.0.1`) for real Gerrit API testing. Only hit a live remote Gerrit server if the user explicitly asks.

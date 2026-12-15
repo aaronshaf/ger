@@ -66,3 +66,15 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -race -count=1 ./...
+
+  integration-gerrit:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run integration suite against local Gerrit container
+        run: make integration-gerrit GERRIT_PORTLESS=0
