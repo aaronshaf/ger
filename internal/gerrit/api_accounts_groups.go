@@ -1,21 +1,41 @@
 package gerrit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
+
+	"github.com/aaronshaf/ger/internal/apperr"
 )
 
-// AccountInput is the writable subset of an account.
+// AccountInput is the body for PUT /a/accounts/{username}.
 type AccountInput struct {
-	Name         string `json:"name,omitempty"`
-	Email        string `json:"email,omitempty"`
-	Username     string `json:"username,omitempty"`
-	HTTPPassword string `json:"http_password,omitempty"`
+	Name         string   `json:"name,omitempty"`
+	Email        string   `json:"email,omitempty"`
+	HTTPPassword string   `json:"http_password,omitempty"`
+	Groups       []string `json:"groups,omitempty"`
+}
+
+// AccountEmailInfo is one email address on an account.
+type AccountEmailInfo struct {
+	Email               string `json:"email"`
+	Preferred           bool   `json:"preferred,omitempty"`
+	PendingConfirmation bool   `json:"pending_confirmation,omitempty"`
+}
+
+// SSHKeyInfo is one SSH public key on an account.
+type SSHKeyInfo struct {
+	Seq          int    `json:"seq"`
+	SSHPublicKey string `json:"ssh_public_key"`
+	EncodedKey   string `json:"encoded_key"`
+	Algorithm    string `json:"algorithm"`
+	Comment      string `json:"comment,omitempty"`
+	Valid        bool   `json:"valid"`
+	Stored       string `json:"stored,omitempty"`
 }
 
 // ProjectWatchInfo describes a watched project and its notification filters.
@@ -28,282 +48,340 @@ type ProjectWatchInfo struct {
 	NotifyAbandonedChanges bool   `json:"notify_abandoned_changes,omitempty"`
 }
 
-// GroupInput is the writable subset of a group.
+// GroupInput is the body for PUT /a/groups/{name}.
 type GroupInput struct {
 	Description  string `json:"description,omitempty"`
 	OwnerID      string `json:"owner_id,omitempty"`
 	VisibleToAll bool   `json:"visible_to_all,omitempty"`
 }
 
-func apiID(s string) string { return url.PathEscape(s) }
+func accountPath(id, suffix string) string { return "/a/accounts/" + url.PathEscape(id) + suffix }
+func groupPath(id, suffix string) string   { return "/a/groups/" + url.PathEscape(id) + suffix }
+
+func callJSON[T any](ctx context.Context, c *Client, method, path string, payload any) (T, error) {
+	var out T
+	err := c.doJSON(ctx, method, path, payload, &out)
+	return out, err
+}
+
+func listJSON[T any](ctx context.Context, c *Client, method, path string, payload any) ([]T, error) {
+	out, err := callJSON[[]T](ctx, c, method, path, payload)
+	if out == nil {
+		out = []T{}
+	}
+	return out, err
+}
+
+// QueryAccounts searches accounts. Zero limit and start are omitted.
 func (c *Client) QueryAccounts(ctx context.Context, q string, limit, start int, details bool) ([]AccountInfo, error) {
-	p := "/a/accounts/?q=" + url.QueryEscape(q)
-	v := []string{}
+	v := url.Values{"q": {q}}
 	if limit > 0 {
-		v = append(v, "n="+strconv.Itoa(limit))
+		v.Set("n", strconv.Itoa(limit))
 	}
 	if start > 0 {
-		v = append(v, "S="+strconv.Itoa(start))
+		v.Set("S", strconv.Itoa(start))
 	}
 	if details {
-		v = append(v, "o=DETAILS")
+		v.Set("o", "DETAILS")
 	}
-	if len(v) > 0 {
-		p += "&" + strings.Join(v, "&")
-	}
-	var a []AccountInfo
-	e := c.doJSON(ctx, http.MethodGet, p, nil, &a)
-	if a == nil {
-		a = []AccountInfo{}
-	}
-	return a, e
+	return listJSON[AccountInfo](ctx, c, http.MethodGet, withQuery("/a/accounts/", v), nil)
 }
+
+// GetAccount returns one account.
 func (c *Client) GetAccount(ctx context.Context, id string) (*AccountInfo, error) {
-	var x AccountInfo
-	e := c.doJSON(ctx, "GET", "/a/accounts/"+apiID(id), nil, &x)
-	return &x, e
+	out, err := callJSON[AccountInfo](ctx, c, http.MethodGet, accountPath(id, ""), nil)
+	return &out, err
 }
+
+// GetAccountDetail returns the detailed account view.
 func (c *Client) GetAccountDetail(ctx context.Context, id string) (map[string]any, error) {
-	var x map[string]any
-	e := c.doJSON(ctx, "GET", "/a/accounts/"+apiID(id)+"/detail", nil, &x)
-	return x, e
+	return callJSON[map[string]any](ctx, c, http.MethodGet, accountPath(id, "/detail"), nil)
 }
-func (c *Client) CreateAccount(ctx context.Context, id string, in AccountInput) (*AccountInfo, error) {
-	var x AccountInfo
-	e := c.doJSON(ctx, "PUT", "/a/accounts/"+apiID(id), in, &x)
-	return &x, e
+
+// CreateAccount creates an account under username.
+func (c *Client) CreateAccount(ctx context.Context, username string, in AccountInput) (*AccountInfo, error) {
+	out, err := callJSON[AccountInfo](ctx, c, http.MethodPut, accountPath(username, ""), in)
+	return &out, err
 }
-func (c *Client) accountText(ctx context.Context, id, field string) (string, error) {
-	var x string
-	e := c.doJSON(ctx, "GET", "/a/accounts/"+apiID(id)+"/"+field, nil, &x)
-	return x, e
+
+// GetAccountName returns the full name of an account.
+func (c *Client) GetAccountName(ctx context.Context, id string) (string, error) {
+	return callJSON[string](ctx, c, http.MethodGet, accountPath(id, "/name"), nil)
 }
-func (c *Client) setAccountText(ctx context.Context, id, field, val string) error {
-	return c.doJSON(ctx, "PUT", "/a/accounts/"+apiID(id)+"/"+field, val, nil)
+
+// SetAccountName sets the full name and returns the stored value.
+func (c *Client) SetAccountName(ctx context.Context, id, name string) (string, error) {
+	return callJSON[string](ctx, c, http.MethodPut, accountPath(id, "/name"), map[string]string{"name": name})
 }
-func (c *Client) GetAccountName(x context.Context, id string) (string, error) {
-	return c.accountText(x, id, "name")
+
+// GetAccountStatus returns the status text of an account.
+func (c *Client) GetAccountStatus(ctx context.Context, id string) (string, error) {
+	return callJSON[string](ctx, c, http.MethodGet, accountPath(id, "/status"), nil)
 }
-func (c *Client) SetAccountName(x context.Context, id, n string) error {
-	return c.setAccountText(x, id, "name", n)
+
+// SetAccountStatus sets the status text and returns the stored value.
+func (c *Client) SetAccountStatus(ctx context.Context, id, status string) (string, error) {
+	return callJSON[string](ctx, c, http.MethodPut, accountPath(id, "/status"), map[string]string{"status": status})
 }
-func (c *Client) GetAccountStatus(x context.Context, id string) (string, error) {
-	return c.accountText(x, id, "status")
+
+// ListAccountEmails lists the email addresses on an account.
+func (c *Client) ListAccountEmails(ctx context.Context, id string) ([]AccountEmailInfo, error) {
+	return listJSON[AccountEmailInfo](ctx, c, http.MethodGet, accountPath(id, "/emails/"), nil)
 }
-func (c *Client) SetAccountStatus(x context.Context, id, n string) error {
-	return c.setAccountText(x, id, "status", n)
+
+// AddAccountEmail adds an email address. noConfirm skips the confirmation mail.
+func (c *Client) AddAccountEmail(ctx context.Context, id, email string, noConfirm bool) error {
+	body := map[string]any{"email": email, "no_confirmation": noConfirm}
+	return c.doJSON(ctx, http.MethodPut, accountPath(id, "/emails/"+url.PathEscape(email)), body, nil)
 }
-func (c *Client) ListAccountEmails(x context.Context, id string) ([]map[string]any, error) {
-	var a []map[string]any
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/emails/", nil, &a)
-	if a == nil {
-		a = []map[string]any{}
+
+// DeleteAccountEmail removes an email address.
+func (c *Client) DeleteAccountEmail(ctx context.Context, id, email string) error {
+	return c.doJSON(ctx, http.MethodDelete, accountPath(id, "/emails/"+url.PathEscape(email)), nil, nil)
+}
+
+// SetPreferredEmail marks an email address as the preferred one.
+func (c *Client) SetPreferredEmail(ctx context.Context, id, email string) error {
+	return c.doJSON(ctx, http.MethodPut, accountPath(id, "/emails/"+url.PathEscape(email)+"/preferred"), nil, nil)
+}
+
+// ListSSHKeys lists the SSH keys on an account.
+func (c *Client) ListSSHKeys(ctx context.Context, id string) ([]SSHKeyInfo, error) {
+	return listJSON[SSHKeyInfo](ctx, c, http.MethodGet, accountPath(id, "/sshkeys"), nil)
+}
+
+// GetSSHKey returns one SSH key by sequence number.
+func (c *Client) GetSSHKey(ctx context.Context, id string, seq int) (*SSHKeyInfo, error) {
+	out, err := callJSON[SSHKeyInfo](ctx, c, http.MethodGet, accountPath(id, fmt.Sprintf("/sshkeys/%d", seq)), nil)
+	return &out, err
+}
+
+// AddSSHKey uploads a public key as plain text and returns the stored key.
+func (c *Client) AddSSHKey(ctx context.Context, id, key string) (*SSHKeyInfo, error) {
+	raw, err := c.doRawWithContentType(ctx, http.MethodPost, accountPath(id, "/sshkeys"), "text/plain", []byte(key), true, c.maxJSON)
+	if err != nil {
+		return nil, err
 	}
-	return a, e
-}
-func (c *Client) AddAccountEmail(x context.Context, id, email string, noConfirm bool) error {
-	p := "/a/accounts/" + apiID(id) + "/emails"
-	if noConfirm {
-		p += "?no_confirmation"
+	var out SSHKeyInfo
+	if err := decodeBody(raw, &out); err != nil {
+		return nil, err
 	}
-	return c.doJSON(x, "PUT", p, email, nil)
+	return &out, nil
 }
-func (c *Client) DeleteAccountEmail(x context.Context, id, email string) error {
-	return c.doJSON(x, "DELETE", "/a/accounts/"+apiID(id)+"/emails/"+apiID(email), nil, nil)
+
+// DeleteSSHKey removes an SSH key by sequence number.
+func (c *Client) DeleteSSHKey(ctx context.Context, id string, seq int) error {
+	return c.doJSON(ctx, http.MethodDelete, accountPath(id, fmt.Sprintf("/sshkeys/%d", seq)), nil, nil)
 }
-func (c *Client) SetPreferredEmail(x context.Context, id, email string) error {
-	return c.doJSON(x, "PUT", "/a/accounts/"+apiID(id)+"/emails/"+apiID(email)+"/preferred", nil, nil)
-}
-func (c *Client) ListSSHKeys(x context.Context, id string) ([]map[string]any, error) {
-	var a []map[string]any
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/sshkeys", nil, &a)
-	if a == nil {
-		a = []map[string]any{}
+
+// ListGPGKeys returns the GPG keys on an account, keyed by key ID.
+func (c *Client) ListGPGKeys(ctx context.Context, id string) (map[string]map[string]any, error) {
+	out, err := callJSON[map[string]map[string]any](ctx, c, http.MethodGet, accountPath(id, "/gpgkeys"), nil)
+	if out == nil {
+		out = map[string]map[string]any{}
 	}
-	return a, e
+	return out, err
 }
-func (c *Client) GetSSHKey(x context.Context, id string, n int) (string, error) {
-	var s string
-	e := c.doJSON(x, "GET", fmt.Sprintf("/a/accounts/%s/sshkeys/%d", apiID(id), n), nil, &s)
-	return s, e
+
+// GetAccountPreferences returns the general preferences.
+func (c *Client) GetAccountPreferences(ctx context.Context, id string) (map[string]any, error) {
+	return callJSON[map[string]any](ctx, c, http.MethodGet, accountPath(id, "/preferences"), nil)
 }
-func (c *Client) AddSSHKey(x context.Context, id, key string) (map[string]any, error) {
-	b, e := c.doRawWithContentType(x, "POST", "/a/accounts/"+apiID(id)+"/sshkeys", "text/plain", []byte(key), true, c.maxJSON)
-	if e != nil {
-		return nil, e
+
+// SetAccountPreferences replaces the general preferences and returns the stored value.
+func (c *Client) SetAccountPreferences(ctx context.Context, id string, prefs map[string]any) (map[string]any, error) {
+	return callJSON[map[string]any](ctx, c, http.MethodPut, accountPath(id, "/preferences"), prefs)
+}
+
+// GetDiffPreferences returns the diff preferences.
+func (c *Client) GetDiffPreferences(ctx context.Context, id string) (map[string]any, error) {
+	return callJSON[map[string]any](ctx, c, http.MethodGet, accountPath(id, "/preferences.diff"), nil)
+}
+
+// SetDiffPreferences replaces the diff preferences and returns the stored value.
+func (c *Client) SetDiffPreferences(ctx context.Context, id string, prefs map[string]any) (map[string]any, error) {
+	return callJSON[map[string]any](ctx, c, http.MethodPut, accountPath(id, "/preferences.diff"), prefs)
+}
+
+// GetEditPreferences returns the edit preferences.
+func (c *Client) GetEditPreferences(ctx context.Context, id string) (map[string]any, error) {
+	return callJSON[map[string]any](ctx, c, http.MethodGet, accountPath(id, "/preferences.edit"), nil)
+}
+
+// SetEditPreferences replaces the edit preferences and returns the stored value.
+func (c *Client) SetEditPreferences(ctx context.Context, id string, prefs map[string]any) (map[string]any, error) {
+	return callJSON[map[string]any](ctx, c, http.MethodPut, accountPath(id, "/preferences.edit"), prefs)
+}
+
+// GetWatchedProjects lists the projects an account watches.
+func (c *Client) GetWatchedProjects(ctx context.Context, id string) ([]ProjectWatchInfo, error) {
+	return listJSON[ProjectWatchInfo](ctx, c, http.MethodGet, accountPath(id, "/watched.projects"), nil)
+}
+
+// SetWatchedProjects adds or updates watched projects and returns the stored list.
+func (c *Client) SetWatchedProjects(ctx context.Context, id string, items []ProjectWatchInfo) ([]ProjectWatchInfo, error) {
+	return listJSON[ProjectWatchInfo](ctx, c, http.MethodPost, accountPath(id, "/watched.projects"), items)
+}
+
+// DeleteWatchedProjects stops watching the given projects.
+func (c *Client) DeleteWatchedProjects(ctx context.Context, id string, items []ProjectWatchInfo) error {
+	return c.doJSON(ctx, http.MethodPost, accountPath(id, "/watched.projects:delete"), items, nil)
+}
+
+// ListStarredChanges lists the changes an account starred.
+func (c *Client) ListStarredChanges(ctx context.Context, id string) ([]ChangeInfo, error) {
+	return listJSON[ChangeInfo](ctx, c, http.MethodGet, accountPath(id, "/starred.changes"), nil)
+}
+
+// StarChange stars a change for an account.
+func (c *Client) StarChange(ctx context.Context, id, changeID string) error {
+	return c.doJSON(ctx, http.MethodPut, accountPath(id, "/starred.changes/"+url.PathEscape(changeID)), nil, nil)
+}
+
+// UnstarChange removes a star from a change for an account.
+func (c *Client) UnstarChange(ctx context.Context, id, changeID string) error {
+	return c.doJSON(ctx, http.MethodDelete, accountPath(id, "/starred.changes/"+url.PathEscape(changeID)), nil, nil)
+}
+
+// GetAccountCapabilities returns the capabilities the account holds.
+func (c *Client) GetAccountCapabilities(ctx context.Context, id string) (map[string]any, error) {
+	return callJSON[map[string]any](ctx, c, http.MethodGet, accountPath(id, "/capabilities"), nil)
+}
+
+// GetAccountGroups lists the groups an account belongs to.
+func (c *Client) GetAccountGroups(ctx context.Context, id string) ([]GroupInfo, error) {
+	return listJSON[GroupInfo](ctx, c, http.MethodGet, accountPath(id, "/groups"), nil)
+}
+
+// GetAccountActive reports whether an account is active. Gerrit answers 200 when
+// active and 204 with no body when inactive.
+func (c *Client) GetAccountActive(ctx context.Context, id string) (bool, error) {
+	raw, err := c.doRaw(ctx, http.MethodGet, accountPath(id, "/active"), nil, true, c.maxJSON)
+	if err != nil {
+		return false, err
 	}
-	var o map[string]any
-	e = decodeAPI(b, &o)
-	return o, e
+	return len(bytes.TrimSpace(StripXSSI(raw))) > 0, nil
 }
-func (c *Client) DeleteSSHKey(x context.Context, id string, n int) error {
-	return c.doJSON(x, "DELETE", fmt.Sprintf("/a/accounts/%s/sshkeys/%d", apiID(id), n), nil, nil)
+
+// SetAccountActive activates an account.
+func (c *Client) SetAccountActive(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodPut, accountPath(id, "/active"), nil, nil)
 }
-func (c *Client) ListGPGKeys(x context.Context, id string) ([]map[string]any, error) {
-	var a []map[string]any
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/gpgkeys", nil, &a)
-	if a == nil {
-		a = []map[string]any{}
+
+// DeleteAccountActive deactivates an account.
+func (c *Client) DeleteAccountActive(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, accountPath(id, "/active"), nil, nil)
+}
+
+// GetExternalIDs lists the external identities linked to an account.
+func (c *Client) GetExternalIDs(ctx context.Context, id string) ([]map[string]any, error) {
+	return listJSON[map[string]any](ctx, c, http.MethodGet, accountPath(id, "/external.ids"), nil)
+}
+
+// GenerateHTTPPassword generates a new HTTP password and returns it.
+func (c *Client) GenerateHTTPPassword(ctx context.Context, id string) (string, error) {
+	return callJSON[string](ctx, c, http.MethodPut, accountPath(id, "/password.http"), map[string]bool{"generate": true})
+}
+
+// DeleteHTTPPassword removes the HTTP password.
+func (c *Client) DeleteHTTPPassword(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, accountPath(id, "/password.http"), nil, nil)
+}
+
+// IndexAccount reindexes an account.
+func (c *Client) IndexAccount(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodPost, accountPath(id, "/index"), nil, nil)
+}
+
+// CreateGroup creates a group.
+func (c *Client) CreateGroup(ctx context.Context, name string, in GroupInput) (*GroupInfo, error) {
+	out, err := callJSON[GroupInfo](ctx, c, http.MethodPut, groupPath(name, ""), in)
+	return &out, err
+}
+
+// RenameGroup renames a group and returns the new name.
+func (c *Client) RenameGroup(ctx context.Context, id, newName string) (string, error) {
+	return callJSON[string](ctx, c, http.MethodPut, groupPath(id, "/name"), map[string]string{"name": newName})
+}
+
+// GetGroupDescription returns the group description.
+func (c *Client) GetGroupDescription(ctx context.Context, id string) (string, error) {
+	return callJSON[string](ctx, c, http.MethodGet, groupPath(id, "/description"), nil)
+}
+
+// SetGroupDescription sets the description and returns the stored value. An empty
+// description deletes it.
+func (c *Client) SetGroupDescription(ctx context.Context, id, desc string) (string, error) {
+	if desc == "" {
+		return "", c.doJSON(ctx, http.MethodDelete, groupPath(id, "/description"), nil, nil)
 	}
-	return a, e
+	return callJSON[string](ctx, c, http.MethodPut, groupPath(id, "/description"), map[string]string{"description": desc})
 }
-func (c *Client) GetAccountPreferences(x context.Context, id string) (map[string]any, error) {
-	return c.getMap(x, "/a/accounts/"+apiID(id)+"/preferences")
+
+// GetGroupOwner returns the group that owns a group.
+func (c *Client) GetGroupOwner(ctx context.Context, id string) (*GroupInfo, error) {
+	out, err := callJSON[GroupInfo](ctx, c, http.MethodGet, groupPath(id, "/owner"), nil)
+	return &out, err
 }
-func (c *Client) SetAccountPreferences(x context.Context, id string, p map[string]any) error {
-	return c.doJSON(x, "PUT", "/a/accounts/"+apiID(id)+"/preferences", p, nil)
+
+// SetGroupOwner sets the owning group and returns it.
+func (c *Client) SetGroupOwner(ctx context.Context, id, owner string) (*GroupInfo, error) {
+	out, err := callJSON[GroupInfo](ctx, c, http.MethodPut, groupPath(id, "/owner"), map[string]string{"owner": owner})
+	return &out, err
 }
-func (c *Client) GetDiffPreferences(x context.Context, id string) (map[string]any, error) {
-	return c.getMap(x, "/a/accounts/"+apiID(id)+"/preferences.diff")
+
+// GetGroupOptions returns the group options.
+func (c *Client) GetGroupOptions(ctx context.Context, id string) (GroupOptions, error) {
+	return callJSON[GroupOptions](ctx, c, http.MethodGet, groupPath(id, "/options"), nil)
 }
-func (c *Client) SetDiffPreferences(x context.Context, id string, p map[string]any) error {
-	return c.doJSON(x, "PUT", "/a/accounts/"+apiID(id)+"/preferences.diff", p, nil)
+
+// SetGroupOptions sets whether the group is visible to all registered users.
+func (c *Client) SetGroupOptions(ctx context.Context, id string, visibleToAll bool) (GroupOptions, error) {
+	return callJSON[GroupOptions](ctx, c, http.MethodPut, groupPath(id, "/options"), map[string]bool{"visible_to_all": visibleToAll})
 }
-func (c *Client) GetEditPreferences(x context.Context, id string) (map[string]any, error) {
-	return c.getMap(x, "/a/accounts/"+apiID(id)+"/preferences.edit")
+
+// AddGroupMembers adds accounts to a group and returns the added accounts.
+func (c *Client) AddGroupMembers(ctx context.Context, id string, members []string) ([]AccountInfo, error) {
+	return listJSON[AccountInfo](ctx, c, http.MethodPost, groupPath(id, "/members"), map[string][]string{"members": members})
 }
-func (c *Client) SetEditPreferences(x context.Context, id string, p map[string]any) error {
-	return c.doJSON(x, "PUT", "/a/accounts/"+apiID(id)+"/preferences.edit", p, nil)
+
+// RemoveGroupMembers removes accounts from a group.
+func (c *Client) RemoveGroupMembers(ctx context.Context, id string, members []string) error {
+	return c.doJSON(ctx, http.MethodPost, groupPath(id, "/members.delete"), map[string][]string{"members": members}, nil)
 }
-func (c *Client) getMap(x context.Context, p string) (map[string]any, error) {
-	var a map[string]any
-	e := c.doJSON(x, "GET", p, nil, &a)
-	return a, e
+
+// ListIncludedGroups lists the subgroups of a group.
+func (c *Client) ListIncludedGroups(ctx context.Context, id string) ([]GroupInfo, error) {
+	return listJSON[GroupInfo](ctx, c, http.MethodGet, groupPath(id, "/groups/"), nil)
 }
-func (c *Client) GetWatchedProjects(x context.Context, id string) ([]ProjectWatchInfo, error) {
-	var a []ProjectWatchInfo
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/watched.projects", nil, &a)
-	if a == nil {
-		a = []ProjectWatchInfo{}
+
+// AddIncludedGroups adds subgroups and returns the added groups.
+func (c *Client) AddIncludedGroups(ctx context.Context, id string, groups []string) ([]GroupInfo, error) {
+	return listJSON[GroupInfo](ctx, c, http.MethodPost, groupPath(id, "/groups"), map[string][]string{"groups": groups})
+}
+
+// RemoveIncludedGroups removes subgroups from a group.
+func (c *Client) RemoveIncludedGroups(ctx context.Context, id string, groups []string) error {
+	return c.doJSON(ctx, http.MethodPost, groupPath(id, "/groups.delete"), map[string][]string{"groups": groups}, nil)
+}
+
+// GetGroupAuditLog returns the audit log entries for a group.
+func (c *Client) GetGroupAuditLog(ctx context.Context, id string) ([]map[string]any, error) {
+	return listJSON[map[string]any](ctx, c, http.MethodGet, groupPath(id, "/log.audit"), nil)
+}
+
+// IndexGroup reindexes a group.
+func (c *Client) IndexGroup(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodPost, groupPath(id, "/index"), nil, nil)
+}
+
+func decodeBody(raw []byte, out any) error {
+	clean := bytes.TrimSpace(StripXSSI(raw))
+	if len(clean) == 0 {
+		return nil
 	}
-	return a, e
-}
-func (c *Client) SetWatchedProjects(x context.Context, id string, a []ProjectWatchInfo) error {
-	return c.doJSON(x, "POST", "/a/accounts/"+apiID(id)+"/watched.projects", a, nil)
-}
-func (c *Client) DeleteWatchedProjects(x context.Context, id string, a []ProjectWatchInfo) error {
-	return c.doJSON(x, "POST", "/a/accounts/"+apiID(id)+"/watched.projects.delete", a, nil)
-}
-func (c *Client) ListStarredChanges(x context.Context, id string) ([]ChangeInfo, error) {
-	var a []ChangeInfo
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/starred.changes", nil, &a)
-	if a == nil {
-		a = []ChangeInfo{}
+	if err := json.Unmarshal(clean, out); err != nil {
+		return apperr.Wrap(apperr.KindNetwork, err, "Failed to parse Gerrit response: %v", err)
 	}
-	return a, e
+	return nil
 }
-func (c *Client) StarChange(x context.Context, id, ch string) error {
-	return c.doJSON(x, "PUT", "/a/accounts/"+apiID(id)+"/starred.changes/"+apiID(ch), nil, nil)
-}
-func (c *Client) UnstarChange(x context.Context, id, ch string) error {
-	return c.doJSON(x, "DELETE", "/a/accounts/"+apiID(id)+"/starred.changes/"+apiID(ch), nil, nil)
-}
-func (c *Client) GetAccountCapabilities(x context.Context, id string) (map[string]any, error) {
-	return c.getMap(x, "/a/accounts/"+apiID(id)+"/capabilities")
-}
-func (c *Client) GetAccountGroups(x context.Context, id string) ([]GroupInfo, error) {
-	var a []GroupInfo
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/groups", nil, &a)
-	if a == nil {
-		a = []GroupInfo{}
-	}
-	return a, e
-}
-func (c *Client) GetAccountActive(x context.Context, id string) (bool, error) {
-	var a bool
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/active", nil, &a)
-	return a, e
-}
-func (c *Client) SetAccountActive(x context.Context, id string) error {
-	return c.doJSON(x, "PUT", "/a/accounts/"+apiID(id)+"/active", nil, nil)
-}
-func (c *Client) DeleteAccountActive(x context.Context, id string) error {
-	return c.doJSON(x, "DELETE", "/a/accounts/"+apiID(id)+"/active", nil, nil)
-}
-func (c *Client) GetExternalIDs(x context.Context, id string) ([]map[string]any, error) {
-	var a []map[string]any
-	e := c.doJSON(x, "GET", "/a/accounts/"+apiID(id)+"/external.ids", nil, &a)
-	if a == nil {
-		a = []map[string]any{}
-	}
-	return a, e
-}
-func (c *Client) GenerateHTTPPassword(x context.Context, id string) (map[string]any, error) {
-	var a map[string]any
-	e := c.doJSON(x, "PUT", "/a/accounts/"+apiID(id)+"/ ಆತ_http_password", nil, &a)
-	return a, e
-}
-func (c *Client) DeleteHTTPPassword(x context.Context, id string) error {
-	return c.doJSON(x, "DELETE", "/a/accounts/"+apiID(id)+"/http_password", nil, nil)
-}
-func (c *Client) IndexAccount(x context.Context, id string) error {
-	return c.doJSON(x, "POST", "/a/accounts/"+apiID(id)+"/index", nil, nil)
-}
-func (c *Client) CreateGroup(x context.Context, name string, in GroupInput) (*GroupInfo, error) {
-	var a GroupInfo
-	e := c.doJSON(x, "PUT", "/a/groups/"+apiID(name), in, &a)
-	return &a, e
-}
-func (c *Client) RenameGroup(x context.Context, id, n string) error {
-	return c.doJSON(x, "PUT", "/a/groups/"+apiID(id)+"/name", n, nil)
-}
-func (c *Client) GetGroupDescription(x context.Context, id string) (string, error) {
-	return c.groupText(x, id, "description")
-}
-func (c *Client) SetGroupDescription(x context.Context, id, s string) error {
-	return c.setGroupText(x, id, "description", s)
-}
-func (c *Client) GetGroupOwner(x context.Context, id string) (string, error) {
-	return c.groupText(x, id, "owner")
-}
-func (c *Client) SetGroupOwner(x context.Context, id, s string) error {
-	return c.setGroupText(x, id, "owner", s)
-}
-func (c *Client) groupText(x context.Context, id, f string) (string, error) {
-	var a string
-	e := c.doJSON(x, "GET", "/a/groups/"+apiID(id)+"/"+f, nil, &a)
-	return a, e
-}
-func (c *Client) setGroupText(x context.Context, id, f, s string) error {
-	return c.doJSON(x, "PUT", "/a/groups/"+apiID(id)+"/"+f, s, nil)
-}
-func (c *Client) GetGroupOptions(x context.Context, id string) (GroupOptions, error) {
-	var a GroupOptions
-	e := c.doJSON(x, "GET", "/a/groups/"+apiID(id)+"/options", nil, &a)
-	return a, e
-}
-func (c *Client) SetGroupOptions(x context.Context, id string, v bool) error {
-	return c.doJSON(x, "PUT", "/a/groups/"+apiID(id)+"/options", GroupOptions{VisibleToAll: &v}, nil)
-}
-func (c *Client) AddGroupMembers(x context.Context, id string, a []string) error {
-	return c.doJSON(x, "POST", "/a/groups/"+apiID(id)+"/members", a, nil)
-}
-func (c *Client) RemoveGroupMembers(x context.Context, id string, a []string) error {
-	return c.doJSON(x, "POST", "/a/groups/"+apiID(id)+"/members.delete", a, nil)
-}
-func (c *Client) ListIncludedGroups(x context.Context, id string) ([]GroupInfo, error) {
-	var a []GroupInfo
-	e := c.doJSON(x, "GET", "/a/groups/"+apiID(id)+"/groups/", nil, &a)
-	if a == nil {
-		a = []GroupInfo{}
-	}
-	return a, e
-}
-func (c *Client) AddIncludedGroups(x context.Context, id string, a []string) error {
-	return c.doJSON(x, "POST", "/a/groups/"+apiID(id)+"/groups", a, nil)
-}
-func (c *Client) RemoveIncludedGroups(x context.Context, id string, a []string) error {
-	return c.doJSON(x, "POST", "/a/groups/"+apiID(id)+"/groups.delete", a, nil)
-}
-func (c *Client) GetGroupAuditLog(x context.Context, id string) ([]map[string]any, error) {
-	var a []map[string]any
-	e := c.doJSON(x, "GET", "/a/groups/"+apiID(id)+"/log.audit", nil, &a)
-	if a == nil {
-		a = []map[string]any{}
-	}
-	return a, e
-}
-func (c *Client) IndexGroup(x context.Context, id string) error {
-	return c.doJSON(x, "POST", "/a/groups/"+apiID(id)+"/index", nil, nil)
-}
-func decodeAPI(b []byte, o any) error { return json.Unmarshal(StripXSSI(b), o) }
