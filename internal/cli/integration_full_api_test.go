@@ -25,6 +25,38 @@ func assertIntegrationJSONObject(t *testing.T, label, raw string) map[string]any
 	return m
 }
 
+// gerritAtLeast reports whether serverVersion is at least wantMajor.wantMinor
+// (e.g. "3.11.2" -> 3.11, "3.6.8-rc1" -> 3.6).
+func gerritAtLeast(version string, wantMajor, wantMinor int) bool {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return false
+	}
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return false
+	}
+	minorStr := parts[1]
+	for i, r := range minorStr {
+		if r < '0' || r > '9' {
+			minorStr = minorStr[:i]
+			break
+		}
+	}
+	minor, err := strconv.Atoi(minorStr)
+	if err != nil {
+		return false
+	}
+	if major != wantMajor {
+		return major > wantMajor
+	}
+	return minor >= wantMinor
+}
+
 func TestLocalGerritFullAPIIntegration(t *testing.T) {
 	g := requireLocalGerrit(t)
 	setupIsolatedGerritConfig(t, g)
@@ -33,15 +65,16 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	project := "ger-fullapi-" + suffix
 
+	rCfgVer := runCLI(t, workDir, "", "config", "version", "--json")
+	rCfgVer.wantCode(t, apperr.ExitOK)
+	cfgVerObj := assertIntegrationJSONObject(t, "config version", rCfgVer.stdout)
+	serverVersion, _ := cfgVerObj["version"].(string)
+	if serverVersion == "" || !strings.Contains(serverVersion, ".") {
+		t.Fatalf("expected non-empty dotted Gerrit server version, got %q", serverVersion)
+	}
+
 	// 1. Generic `ger api` escape hatch (GET, PUT, query params, --json, --xml, --raw, --anonymous).
 	t.Run("ger api escape hatch", func(t *testing.T) {
-		rCfgVer := runCLI(t, workDir, "", "config", "version", "--json")
-		rCfgVer.wantCode(t, apperr.ExitOK)
-		cfgVerObj := assertIntegrationJSONObject(t, "config version", rCfgVer.stdout)
-		serverVersion, _ := cfgVerObj["version"].(string)
-		if serverVersion == "" || !strings.Contains(serverVersion, ".") {
-			t.Fatalf("expected non-empty dotted Gerrit server version, got %q", serverVersion)
-		}
 
 		rVer := runCLI(t, workDir, "", "api", "GET", "/config/server/version", "--json")
 		rVer.wantCode(t, apperr.ExitOK)
@@ -211,10 +244,26 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rLabelXML.wantCode(t, apperr.ExitOK)
 		assertIntegrationXML(t, rLabelXML.stdout)
 		runCLI(t, workDir, "", "projects", "labels", "delete", project, "QA-Verified", "--json").wantCode(t, apperr.ExitOK)
-		// /submit_requirements REST endpoint was introduced in Gerrit 3.8; accept 404 on 3.6.x.
-		rSR := runCLI(t, workDir, "", "projects", "submit-requirements", "list", project, "--inherited", "--json")
-		if rSR.code != apperr.ExitOK && rSR.code != apperr.ExitNotFound {
-			t.Fatalf("projects submit-requirements unexpected exit %d: %s %s", rSR.code, rSR.stdout, rSR.stderr)
+		if gerritAtLeast(serverVersion, 3, 8) {
+			runCLI(t, workDir, "", "projects", "submit-requirements", "list", project, "--inherited", "--json").wantCode(t, apperr.ExitOK)
+			runCLI(t, workDir, "", "projects", "submit-requirements", "create", project, "QA-Gate",
+				"--input", `{"name":"QA-Gate","description":"QA gate","submittability_expression":"label:Code-Review=MAX","allow_override_in_child_projects":true}`,
+				"--json",
+			).wantCode(t, apperr.ExitOK)
+			rSRGetXML := runCLI(t, workDir, "", "projects", "submit-requirements", "get", project, "QA-Gate", "--xml")
+			rSRGetXML.wantCode(t, apperr.ExitOK)
+			assertIntegrationXML(t, rSRGetXML.stdout)
+			runCLI(t, workDir, "", "projects", "submit-requirements", "set", project, "QA-Gate",
+				"--input", `{"name":"QA-Gate","description":"Updated QA gate","submittability_expression":"label:Code-Review=MAX","allow_override_in_child_projects":false}`,
+				"--json",
+			).wantCode(t, apperr.ExitOK)
+			runCLI(t, workDir, "", "projects", "submit-requirements", "delete", project, "QA-Gate", "--json").wantCode(t, apperr.ExitOK)
+		} else {
+			// /submit_requirements REST endpoint was introduced in Gerrit 3.8; accept 404 on 3.6.x.
+			rSR := runCLI(t, workDir, "", "projects", "submit-requirements", "list", project, "--inherited", "--json")
+			if rSR.code != apperr.ExitOK && rSR.code != apperr.ExitNotFound {
+				t.Fatalf("projects submit-requirements unexpected exit %d: %s %s", rSR.code, rSR.stdout, rSR.stderr)
+			}
 		}
 	})
 

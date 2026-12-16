@@ -74,10 +74,16 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        gerrit-image:
+          - gerritcodereview/gerrit:3.6.8
+          - gerritcodereview/gerrit:3.11.2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - name: Run integration suite against local Gerrit container
-        run: make integration-gerrit GERRIT_PORTLESS=0
+        run: make integration-gerrit GERRIT_PORTLESS=0 GERRIT_IMAGE=${{ matrix.gerrit-image }}

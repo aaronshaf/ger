@@ -1,4 +1,4 @@
-.PHONY: build install test test-race cover fuzz pressure gerrit-up gerrit-down integration-gerrit lint validate verify clean
+.PHONY: build install test test-race cover fuzz pressure gerrit-up gerrit-down integration-gerrit integration-gerrit-latest integration-gerrit-matrix lint validate verify clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/aaronshaf/ger/internal/cli.Version=$(VERSION)
@@ -7,6 +7,7 @@ ALL_TEST_PKGS := $(PROD_PKGS)
 MIN_COV ?= 100.0
 FUZZ_TIME ?= 2s
 GERRIT_IMAGE ?= gerritcodereview/gerrit:3.6.8
+GERRIT_LATEST_IMAGE ?= gerritcodereview/gerrit:3.11.2
 GERRIT_PORT ?= 18080
 GERRIT_PORTLESS ?= auto
 
@@ -61,6 +62,11 @@ integration-gerrit:
 	GERRIT_IMAGE="$(GERRIT_IMAGE)" GERRIT_PORT="$(GERRIT_PORT)" GERRIT_PORTLESS="$(GERRIT_PORTLESS)" ./scripts/local-gerrit.sh up && \
 	eval "$$(GERRIT_PORT="$(GERRIT_PORT)" ./scripts/local-gerrit.sh env)" && \
 	go test -tags=integration -race -count=1 -v -run='TestLocalGerrit' ./internal/cli
+
+integration-gerrit-latest:
+	$(MAKE) integration-gerrit GERRIT_IMAGE="$(GERRIT_LATEST_IMAGE)"
+
+integration-gerrit-matrix: integration-gerrit integration-gerrit-latest
 
 lint:
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
