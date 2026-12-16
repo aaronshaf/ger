@@ -209,6 +209,8 @@ func HooksDir(ctx context.Context, dir string) (string, error) {
 	return filepath.Clean(out), nil
 }
 
+var currentGOOS = runtime.GOOS
+
 // HasCommitMsgHook reports whether an executable commit-msg hook exists.
 func HasCommitMsgHook(ctx context.Context, dir string) (bool, error) {
 	hooksDir, err := HooksDir(ctx, dir)
@@ -223,7 +225,7 @@ func HasCommitMsgHook(ctx context.Context, dir string) (bool, error) {
 		}
 		return false, apperr.Wrap(apperr.KindGit, err, "Failed to inspect commit-msg hook: %v", err)
 	}
-	if runtime.GOOS == "windows" {
+	if currentGOOS == "windows" {
 		return true, nil
 	}
 	return info.Mode().Perm()&0o100 != 0, nil
@@ -498,7 +500,7 @@ func OpenURLCommand(rawURL string) (string, []string, error) {
 	if strings.ContainsAny(rawURL, ";&|`$(){}[]\\'\"<>") {
 		return "", nil, apperr.New(apperr.KindValidation, "URL contains potentially dangerous characters")
 	}
-	switch runtime.GOOS {
+	switch currentGOOS {
 	case "darwin":
 		return "open", []string{u.String()}, nil
 	case "windows":

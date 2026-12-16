@@ -88,7 +88,7 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 		)
 	} else {
 		var clientErr error
-		client, clientErr = gerrit.NewClient(cfg, "ger/"+env.Version)
+		client, clientErr = newGerritClient(cfg, "ger/"+env.Version)
 		if clientErr != nil {
 			checks = append(checks,
 				doctorCheck{Name: "gerrit_auth", Status: "fail", Detail: clientErr.Error()},
@@ -112,7 +112,8 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 	}
 
 	// 4. git_repo
-	inRepo := git.IsRepo(ctx, env.WorkDir)
+	root, rootErr := git.RepoRoot(ctx, env.WorkDir)
+	inRepo := rootErr == nil
 	if !inRepo {
 		checks = append(checks, doctorCheck{
 			Name:   "git_repo",
@@ -120,10 +121,6 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 			Detail: "not inside a git repository",
 		})
 	} else {
-		root, err := git.RepoRoot(ctx, env.WorkDir)
-		if err != nil {
-			root = "detected"
-		}
 		checks = append(checks, doctorCheck{
 			Name:   "git_repo",
 			Status: "ok",

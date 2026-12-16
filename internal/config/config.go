@@ -217,6 +217,20 @@ func readEnv() *Config {
 	}
 }
 
+type tempConfigFile interface {
+	Name() string
+	Write([]byte) (int, error)
+	Chmod(os.FileMode) error
+	Close() error
+}
+
+var (
+	marshalConfig    = json.MarshalIndent
+	createTempConfig = func(dir, pattern string) (tempConfigFile, error) {
+		return os.CreateTemp(dir, pattern)
+	}
+)
+
 // Write validates and atomically writes cfg to ~/.ger/config.json with mode 0600.
 func Write(cfg *Config) error {
 	if err := cfg.Validate(); err != nil {
@@ -233,14 +247,14 @@ func Write(cfg *Config) error {
 	normalized.Host = strings.TrimRight(strings.TrimSpace(cfg.Host), "/")
 	normalized.Username = strings.TrimSpace(cfg.Username)
 
-	data, err := json.MarshalIndent(&normalized, "", "  ")
+	data, err := marshalConfig(&normalized, "", "  ")
 	if err != nil {
 		return apperr.Wrap(apperr.KindConfig, err, "Failed to encode config: %v", err)
 	}
 	data = append(data, '\n')
 
 	p := filepath.Join(dir, "config.json")
-	tmp, err := os.CreateTemp(dir, ".config-*.json")
+	tmp, err := createTempConfig(dir, ".config-*.json")
 	if err != nil {
 		return apperr.Wrap(apperr.KindConfig, err, "Failed to write config file: %v", err)
 	}

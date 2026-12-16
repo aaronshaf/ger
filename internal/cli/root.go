@@ -27,11 +27,18 @@ import (
 // Version is set at build time with -ldflags "-X github.com/aaronshaf/ger/internal/cli.Version=...".
 var Version = ""
 
+var (
+	readBuildInfo   = debug.ReadBuildInfo
+	isTerminal      = term.IsTerminal
+	readPassword    = term.ReadPassword
+	newGerritClient = gerrit.NewClient
+)
+
 func resolveVersion() string {
 	if Version != "" {
 		return Version
 	}
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+	if bi, ok := readBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
 		return bi.Main.Version
 	}
 	return "dev"
@@ -88,7 +95,7 @@ func (e *Env) client() (*gerrit.Client, *config.Config, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	client, err := gerrit.NewClient(cfg, "ger/"+e.Version)
+	client, err := newGerritClient(cfg, "ger/"+e.Version)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -109,7 +116,7 @@ func (e *Env) readPipedStdin(ctx context.Context) (string, bool, error) {
 		return "", false, nil
 	}
 	if f, ok := e.Stdin.(*os.File); ok {
-		if fd := f.Fd(); fd <= math.MaxInt && term.IsTerminal(int(fd)) {
+		if fd := f.Fd(); fd <= math.MaxInt && isTerminal(int(fd)) {
 			return "", false, nil
 		}
 	}

@@ -168,7 +168,7 @@ func adminCases() []adminCase {
 		{"config tasks delete", []string{"t1"}, "DELETE /a/config/server/tasks/t1", "", "Deleted task t1"},
 		{"config top-menus", nil, "GET /a/config/server/top-menus", `[{"name":"Docs","items":[{"name":"Guide","url":"https://example.com/g"}]}]`, "Guide"},
 		{"config capabilities", nil, "GET /a/config/server/capabilities", `{"createProject":{}}`, "createProject"},
-		{"config check-consistency", []string{"--accounts", "--fix"}, "POST /a/config/server/check.consistency", `{"problems":[{"status":"ERROR","message":"bad account"}]}`, "bad account"},
+		{"config check-consistency", []string{"--changes", "--fix"}, "POST /a/config/server/check.consistency", `{"problems":[{"status":"ERROR","message":"bad account"}]}`, "bad account"},
 		{"config reload", nil, "POST /a/config/server/reload", "", "Reloaded server configuration"},
 		{"config index-changes", []string{"1"}, "POST /a/config/server/index.changes", "", "Reindexed 1 change"},
 		{"plugins", nil, "GET /a/plugins/", `{"p1":{"version":"1.0","status":"ENABLED"}}`, "p1"},

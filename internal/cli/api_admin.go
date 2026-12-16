@@ -699,6 +699,9 @@ func newConfigCheckConsistencyCmd(env *Env) *cobra.Command {
 			if !accounts && !externalIDs && !changes {
 				return apperr.New(apperr.KindUsage, "Select at least one of --accounts, --external-ids, or --changes")
 			}
+			if fix && !changes {
+				return apperr.New(apperr.KindUsage, "--fix requires --changes")
+			}
 			client, _, err := env.client()
 			if err != nil {
 				return err

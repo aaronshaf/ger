@@ -8,11 +8,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/aaronshaf/ger/internal/apperr"
 	"github.com/aaronshaf/ger/internal/config"
-	"github.com/aaronshaf/ger/internal/gerrit"
 	"github.com/aaronshaf/ger/internal/output"
 )
 
@@ -79,8 +77,8 @@ func runSetup(ctx context.Context, env *Env) error {
 			env.printf("%s: ", label)
 		}
 		if f, ok := env.Stdin.(*os.File); ok {
-			if fd := f.Fd(); fd <= math.MaxInt && term.IsTerminal(int(fd)) {
-				raw, err := term.ReadPassword(int(fd))
+			if fd := f.Fd(); fd <= math.MaxInt && isTerminal(int(fd)) {
+				raw, err := readPassword(int(fd))
 				env.println("")
 				if err != nil {
 					return "", apperr.Wrap(apperr.KindConfig, err, "Setup cancelled")
@@ -144,7 +142,7 @@ func runSetup(ctx context.Context, env *Env) error {
 
 	env.println("")
 	env.println("Verifying credentials...")
-	client, err := gerrit.NewClient(cfg, "ger/"+env.Version)
+	client, err := newGerritClient(cfg, "ger/"+env.Version)
 	if err != nil {
 		return err
 	}
