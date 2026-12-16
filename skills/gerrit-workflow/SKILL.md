@@ -286,7 +286,13 @@ ger --profile aosp mine                    # override per invocation (or set GER
 
 When `--profile` and `GER_PROFILE` are unset inside a git repo, `ger` automatically matches your git remote hostname against configured profiles.
 
-For native MCP clients, `ger mcp` runs a built-in stdio JSON-RPC 2.0 MCP server exposing `gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, and `gerrit_api` (each supporting optional `profile` and `work_dir` arguments).
+For native MCP clients, `ger mcp [--read-only] [--poll-interval 15s]` runs a built-in stdio JSON-RPC 2.0 MCP server (protocol versions `2024-11-05` through `2026-07-28`):
+
+- **11 typed tools** (`gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, `gerrit_api`, `gerrit_profiles`): each supports optional `profile` and `work_dir` arguments and provides `outputSchema` + `structuredContent`. Use `--read-only` to hide and block write tools.
+- **Code Mode declarations:** Read `gerrit://schema/types.d.ts` for `declare namespace gerrit` TypeScript interfaces/functions or `gerrit://schema/tools.json` for the JSON tool and event catalog.
+- **Resources & subscriptions:** Read `gerrit://mine`, `gerrit://incoming`, `gerrit://profiles`, and `gerrit://changes/{change_id}` (plus `/diff`, `/comments`, `/files`, `/revisions`, `/file/{path}`, with optional `?profile=<name>`), or subscribe via `resources/subscribe` (`notifications/resources/updated`).
+- **Workflow prompts:** `review-change`, `address-comments`, `summarize-change`, and `triage-incoming`.
+- **MCP Events (`io.modelcontextprotocol/events`, SEP-3415):** `events/list`, `events/poll`, and `events/stream` (`notifications/events/event`) for `gerrit.change.updated`, `gerrit.comment.created`, and `gerrit.incoming.updated` with cursor-resilient polling.
 
 Note: `ger add-reviewer` exits with code `1` when one or more reviewers fail to be added, while still emitting complete `--json`/`--xml`/pretty per-reviewer results.
 

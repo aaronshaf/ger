@@ -3,18 +3,77 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aaronshaf/ger/internal/apperr"
+	"github.com/aaronshaf/ger/internal/mcp"
 )
+
+type mcpSyncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *mcpSyncBuf) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *mcpSyncBuf) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+func parseMCPResponsesByID(t *testing.T, raw string) map[int]map[string]any {
+	t.Helper()
+	out := make(map[int]map[string]any)
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var msg map[string]any
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			t.Fatalf("invalid MCP JSON line %q: %v", line, err)
+		}
+		idVal, ok := msg["id"].(float64)
+		if !ok {
+			continue
+		}
+		out[int(idVal)] = msg
+	}
+	return out
+}
+
+func requireMCPResultMap(t *testing.T, byID map[int]map[string]any, id int, label string) map[string]any {
+	t.Helper()
+	msg, ok := byID[id]
+	if !ok {
+		t.Fatalf("missing MCP response for id=%d (%s)", id, label)
+	}
+	if errObj, hasErr := msg["error"]; hasErr && errObj != nil {
+		t.Fatalf("unexpected MCP error for id=%d (%s): %v", id, label, errObj)
+	}
+	res, ok := msg["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected result object for id=%d (%s), got %T: %v", id, label, msg["result"], msg)
+	}
+	return res
+}
 
 func assertIntegrationJSONObject(t *testing.T, label, raw string) map[string]any {
 	t.Helper()
@@ -572,30 +631,411 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 
 	// 7. Built-in `ger mcp` stdio server live against real local Gerrit.
 	t.Run("ger mcp stdio server", func(t *testing.T) {
-		mcpInput := strings.Join([]string{
-			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		rCreateMCP := runCLI(t, workDir, "", "create-change",
+			"--project", project,
+			"--branch", "master",
+			"--subject", "feat: mcp live integration change",
+			"--json",
+		)
+		rCreateMCP.wantCode(t, apperr.ExitOK)
+		var mcpChPayload struct {
+			ChangeNumber int `json:"change_number"`
+		}
+		if err := json.Unmarshal([]byte(rCreateMCP.stdout), &mcpChPayload); err != nil || mcpChPayload.ChangeNumber <= 0 {
+			t.Fatalf("unexpected create-change output: %v\n%s", err, rCreateMCP.stdout)
+		}
+		mcpChNum := strconv.Itoa(mcpChPayload.ChangeNumber)
+		mcpFileBody := "package fullapi\n\nfunc MCPLive() string { return \"ok\" }\n"
+		runCLI(t, workDir, "", "edit", "put", mcpChNum, "mcp_live.go", "--data", mcpFileBody, "--json").wantCode(t, apperr.ExitOK)
+		runCLI(t, workDir, "", "edit", "publish", mcpChNum, "--json").wantCode(t, apperr.ExitOK)
+
+		mcpInput1 := strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}`,
 			`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 			`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gerrit_api","arguments":{"method":"GET","path":"/config/server/version"}}}`,
-			`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gerrit_search","arguments":{"query":"project:` + project + `","limit":5}}}`,
+			`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gerrit_search","arguments":{"query":"is:open","limit":10}}}`,
+			`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"gerrit_show","arguments":{"change_id":"` + mcpChNum + `","no_diff":true}}}`,
+			`{"jsonrpc":"2.0","id":6,"method":"resources/list"}`,
+			`{"jsonrpc":"2.0","id":7,"method":"resources/templates/list"}`,
+			`{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"gerrit://schema/types.d.ts"}}`,
+			`{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"gerrit://schema/tools.json"}}`,
+			`{"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":"gerrit://changes/` + mcpChNum + `"}}`,
+			`{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"gerrit://changes/` + mcpChNum + `/comments"}}`,
+			`{"jsonrpc":"2.0","id":12,"method":"resources/read","params":{"uri":"gerrit://changes/` + mcpChNum + `/files"}}`,
+			`{"jsonrpc":"2.0","id":13,"method":"prompts/list"}`,
+			`{"jsonrpc":"2.0","id":14,"method":"prompts/get","params":{"name":"review-change","arguments":{"change_id":"` + mcpChNum + `"}}}`,
+			`{"jsonrpc":"2.0","id":15,"method":"events/list"}`,
+			`{"jsonrpc":"2.0","id":16,"method":"events/poll","params":{"name":"gerrit.comment.created","arguments":{"change_id":"` + mcpChNum + `"}}}`,
 		}, "\n") + "\n"
-		rMCP := runCLI(t, workDir, mcpInput, "mcp")
+		rMCP := runCLI(t, workDir, mcpInput1, "mcp")
 		rMCP.wantCode(t, apperr.ExitOK)
-		lines := strings.Split(strings.TrimSpace(rMCP.stdout), "\n")
-		if len(lines) != 4 {
-			t.Fatalf("expected 4 MCP responses, got %d:\n%s", len(lines), rMCP.stdout)
+
+		byID := parseMCPResponsesByID(t, rMCP.stdout)
+		if len(byID) != 16 {
+			t.Fatalf("expected 16 MCP responses, got %d:\n%s", len(byID), rMCP.stdout)
 		}
-		if !strings.Contains(lines[0], `"2025-06-18"`) {
-			t.Fatalf("unexpected MCP initialize response: %s", lines[0])
+
+		// initialize capabilities
+		initRes := requireMCPResultMap(t, byID, 1, "initialize")
+		if initRes["protocolVersion"] != "2026-07-28" {
+			t.Fatalf("expected protocolVersion 2026-07-28, got %v", initRes["protocolVersion"])
 		}
-		if !strings.Contains(lines[1], `"gerrit_show"`) || !strings.Contains(lines[1], `"gerrit_api"`) {
-			t.Fatalf("unexpected MCP tools/list response: %s", lines[1])
+		caps, _ := initRes["capabilities"].(map[string]any)
+		resCap, _ := caps["resources"].(map[string]any)
+		if subscribe, _ := resCap["subscribe"].(bool); !subscribe {
+			t.Fatalf("expected capabilities.resources.subscribe == true, got %v", caps["resources"])
 		}
-		if !strings.Contains(lines[2], serverVersion) || !strings.Contains(lines[2], `"isError":false`) {
-			t.Fatalf("expected server version %q in MCP gerrit_api response: %s", serverVersion, lines[2])
+		if _, ok := caps["prompts"].(map[string]any); !ok {
+			t.Fatalf("expected capabilities.prompts, got %v", caps["prompts"])
 		}
-		if !strings.Contains(lines[3], `"structuredContent"`) || !strings.Contains(lines[3], `"isError":false`) {
-			t.Fatalf("expected structuredContent in MCP gerrit_search response: %s", lines[3])
+		if _, ok := caps["logging"].(map[string]any); !ok {
+			t.Fatalf("expected capabilities.logging, got %v", caps["logging"])
+		}
+		exts, _ := caps["extensions"].(map[string]any)
+		if _, ok := exts["io.modelcontextprotocol/events"]; !ok {
+			t.Fatalf("expected io.modelcontextprotocol/events capability, got %v", exts)
+		}
+
+		// tools/list: 11 tools including gerrit_profiles, each with non-empty outputSchema
+		toolsRes := requireMCPResultMap(t, byID, 2, "tools/list")
+		toolsList, _ := toolsRes["tools"].([]any)
+		if len(toolsList) != 11 {
+			t.Fatalf("expected 11 tools, got %d", len(toolsList))
+		}
+		seenTools := make(map[string]bool, len(toolsList))
+		for _, item := range toolsList {
+			toolMap, _ := item.(map[string]any)
+			name, _ := toolMap["name"].(string)
+			seenTools[name] = true
+			outSchema, _ := toolMap["outputSchema"].(map[string]any)
+			props, _ := outSchema["properties"].(map[string]any)
+			if len(outSchema) == 0 || len(props) == 0 {
+				t.Fatalf("tool %q missing non-empty outputSchema: %v", name, toolMap["outputSchema"])
+			}
+		}
+		for _, wantTool := range []string{"gerrit_show", "gerrit_api", "gerrit_profiles"} {
+			if !seenTools[wantTool] {
+				t.Fatalf("tools/list missing %q: %v", wantTool, seenTools)
+			}
+		}
+
+		// tools/call: gerrit_api, gerrit_search, gerrit_show
+		apiRes := requireMCPResultMap(t, byID, 3, "gerrit_api")
+		if isErr, _ := apiRes["isError"].(bool); isErr {
+			t.Fatalf("gerrit_api returned isError=true: %v", apiRes)
+		}
+		apiContent, _ := apiRes["content"].([]any)
+		if len(apiContent) == 0 || !strings.Contains(fmt.Sprint(apiContent[0]), serverVersion) {
+			t.Fatalf("expected server version %q in gerrit_api result: %v", serverVersion, apiRes)
+		}
+
+		searchRes := requireMCPResultMap(t, byID, 4, "gerrit_search")
+		if isErr, _ := searchRes["isError"].(bool); isErr {
+			t.Fatalf("gerrit_search returned isError=true: %v", searchRes)
+		}
+		searchSC, _ := searchRes["structuredContent"].(map[string]any)
+		if searchSC["status"] != "success" {
+			t.Fatalf("expected gerrit_search structuredContent.status == success, got %v", searchSC)
+		}
+		if changes, _ := searchSC["changes"].([]any); len(changes) == 0 {
+			t.Fatalf("expected at least 1 open change from gerrit_search is:open, got %v", searchSC)
+		}
+
+		showRes := requireMCPResultMap(t, byID, 5, "gerrit_show")
+		if isErr, _ := showRes["isError"].(bool); isErr {
+			t.Fatalf("gerrit_show returned isError=true: %v", showRes)
+		}
+		showSC, _ := showRes["structuredContent"].(map[string]any)
+		if showSC["status"] != "success" {
+			t.Fatalf("expected gerrit_show structuredContent.status == success, got %v", showSC)
+		}
+		showChange, _ := showSC["change"].(map[string]any)
+		if num, _ := showChange["number"].(float64); int(num) != mcpChPayload.ChangeNumber {
+			t.Fatalf("expected gerrit_show change number %d, got %v", mcpChPayload.ChangeNumber, showChange["number"])
+		}
+
+		// resources/list & resources/templates/list
+		resList := requireMCPResultMap(t, byID, 6, "resources/list")
+		staticResSlice, _ := resList["resources"].([]any)
+		seenStaticURIs := make(map[string]bool, len(staticResSlice))
+		for _, item := range staticResSlice {
+			m, _ := item.(map[string]any)
+			u, _ := m["uri"].(string)
+			seenStaticURIs[u] = true
+		}
+		for _, wantURI := range []string{
+			"gerrit://schema/types.d.ts",
+			"gerrit://schema/tools.json",
+			"gerrit://mine",
+			"gerrit://incoming",
+			"gerrit://profiles",
+		} {
+			if !seenStaticURIs[wantURI] {
+				t.Fatalf("resources/list missing %q: %v", wantURI, seenStaticURIs)
+			}
+		}
+
+		tmplList := requireMCPResultMap(t, byID, 7, "resources/templates/list")
+		tmplSlice, _ := tmplList["resourceTemplates"].([]any)
+		seenTmpls := make(map[string]bool, len(tmplSlice))
+		for _, item := range tmplSlice {
+			m, _ := item.(map[string]any)
+			u, _ := m["uriTemplate"].(string)
+			seenTmpls[u] = true
+		}
+		for _, wantTmpl := range []string{
+			"gerrit://changes/{change_id}",
+			"gerrit://changes/{change_id}/comments",
+			"gerrit://changes/{change_id}/files",
+		} {
+			if !seenTmpls[wantTmpl] {
+				t.Fatalf("resources/templates/list missing %q: %v", wantTmpl, seenTmpls)
+			}
+		}
+
+		// resources/read
+		readResourceText := func(id int, label string) string {
+			res := requireMCPResultMap(t, byID, id, label)
+			contents, _ := res["contents"].([]any)
+			if len(contents) == 0 {
+				t.Fatalf("empty contents for %s: %v", label, res)
+			}
+			c0, _ := contents[0].(map[string]any)
+			txt, _ := c0["text"].(string)
+			return txt
+		}
+		typesText := readResourceText(8, "resources/read types.d.ts")
+		if !strings.Contains(typesText, "declare namespace gerrit") || !strings.Contains(typesText, "Promise<GerritShowResult>") {
+			t.Fatalf("unexpected types.d.ts content:\n%s", typesText)
+		}
+		toolsCatalogText := readResourceText(9, "resources/read tools.json")
+		if !strings.Contains(toolsCatalogText, `"eventTypes"`) {
+			t.Fatalf("expected eventTypes in tools.json:\n%s", toolsCatalogText)
+		}
+		assertIntegrationJSONObject(t, "tools.json", toolsCatalogText)
+
+		changeResText := readResourceText(10, "resources/read change")
+		changeResObj := assertIntegrationJSONObject(t, "change resource", changeResText)
+		if changeResObj["status"] != "success" || !strings.Contains(changeResText, "feat: mcp live integration change") {
+			t.Fatalf("unexpected change resource content:\n%s", changeResText)
+		}
+		commentsResText := readResourceText(11, "resources/read comments")
+		commentsResObj := assertIntegrationJSONObject(t, "comments resource", commentsResText)
+		if commentsResObj["status"] != "success" {
+			t.Fatalf("unexpected comments resource content:\n%s", commentsResText)
+		}
+		filesResText := readResourceText(12, "resources/read files")
+		filesResObj := assertIntegrationJSONObject(t, "files resource", filesResText)
+		if filesResObj["status"] != "success" || !strings.Contains(filesResText, "mcp_live.go") {
+			t.Fatalf("unexpected files resource content:\n%s", filesResText)
+		}
+
+		// prompts/list & prompts/get
+		promptsRes := requireMCPResultMap(t, byID, 13, "prompts/list")
+		promptsSlice, _ := promptsRes["prompts"].([]any)
+		seenPrompts := make(map[string]bool, len(promptsSlice))
+		for _, item := range promptsSlice {
+			m, _ := item.(map[string]any)
+			n, _ := m["name"].(string)
+			seenPrompts[n] = true
+		}
+		for _, wantPrompt := range []string{"review-change", "address-comments", "summarize-change", "triage-incoming"} {
+			if !seenPrompts[wantPrompt] {
+				t.Fatalf("prompts/list missing %q: %v", wantPrompt, seenPrompts)
+			}
+		}
+		promptGetRes := requireMCPResultMap(t, byID, 14, "prompts/get")
+		promptMsgs, _ := promptGetRes["messages"].([]any)
+		if len(promptMsgs) == 0 || !strings.Contains(fmt.Sprint(promptMsgs[0]), mcpChNum) {
+			t.Fatalf("expected change number %s in prompts/get response: %v", mcpChNum, promptGetRes)
+		}
+
+		// Live SEP-3415 MCP Events: events/list + baseline events/poll
+		evListRes := requireMCPResultMap(t, byID, 15, "events/list")
+		evTypes, _ := evListRes["eventTypes"].([]any)
+		if len(evTypes) != 3 {
+			t.Fatalf("expected 3 event types, got %d: %v", len(evTypes), evTypes)
+		}
+		seenEventTypes := make(map[string]bool, len(evTypes))
+		for _, item := range evTypes {
+			m, _ := item.(map[string]any)
+			n, _ := m["name"].(string)
+			seenEventTypes[n] = true
+		}
+		for _, wantEv := range []string{"gerrit.change.updated", "gerrit.comment.created", "gerrit.incoming.updated"} {
+			if !seenEventTypes[wantEv] {
+				t.Fatalf("events/list missing %q: %v", wantEv, seenEventTypes)
+			}
+		}
+
+		pollBaselineRes := requireMCPResultMap(t, byID, 16, "events/poll baseline")
+		cursor1, _ := pollBaselineRes["cursor"].(string)
+		if cursor1 == "" {
+			t.Fatalf("expected non-empty baseline cursor, got %v", pollBaselineRes)
+		}
+		if evs, _ := pollBaselineRes["events"].([]any); len(evs) != 0 {
+			t.Fatalf("expected 0 events in baseline poll without include_initial, got %v", evs)
+		}
+
+		// Post a real live comment on mcpChNum, then poll with cursor1 + test include_initial on gerrit.change.updated.
+		runCLI(t, workDir, "", "comment", mcpChNum, "--file", "mcp_live.go", "--line", "3", "-m", "MCP live event test", "--json").wantCode(t, apperr.ExitOK)
+
+		pollCommentParams, _ := json.Marshal(map[string]any{
+			"name":      "gerrit.comment.created",
+			"arguments": map[string]any{"change_id": mcpChNum},
+			"cursor":    cursor1,
+		})
+		pollChangeParams, _ := json.Marshal(map[string]any{
+			"name":            "gerrit.change.updated",
+			"arguments":       map[string]any{"change_id": mcpChNum},
+			"include_initial": true,
+		})
+		mcpInput2 := strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}`,
+			fmt.Sprintf(`{"jsonrpc":"2.0","id":20,"method":"events/poll","params":%s}`, pollCommentParams),
+			fmt.Sprintf(`{"jsonrpc":"2.0","id":21,"method":"events/poll","params":%s}`, pollChangeParams),
+		}, "\n") + "\n"
+		rMCP2 := runCLI(t, workDir, mcpInput2, "mcp")
+		rMCP2.wantCode(t, apperr.ExitOK)
+		byID2 := parseMCPResponsesByID(t, rMCP2.stdout)
+
+		pollCommentRes := requireMCPResultMap(t, byID2, 20, "events/poll gerrit.comment.created")
+		commentEvents, _ := pollCommentRes["events"].([]any)
+		if len(commentEvents) != 1 {
+			t.Fatalf("expected 1 new comment event, got %d: %v", len(commentEvents), pollCommentRes)
+		}
+		ev0, _ := commentEvents[0].(map[string]any)
+		if ev0["eventId"] == "" || ev0["timestamp"] == "" || ev0["cursor"] == "" || ev0["cursor"] == cursor1 {
+			t.Fatalf("unexpected comment event envelope: %v", ev0)
+		}
+		evData, _ := ev0["data"].(map[string]any)
+		if evData["message"] != "MCP live event test" {
+			t.Fatalf("expected event data.message == %q, got %v", "MCP live event test", evData)
+		}
+		if newCur, _ := pollCommentRes["cursor"].(string); newCur == "" || newCur == cursor1 {
+			t.Fatalf("expected updated cursor != %q, got %q", cursor1, newCur)
+		}
+
+		pollChangeRes := requireMCPResultMap(t, byID2, 21, "events/poll gerrit.change.updated include_initial")
+		changeEvents, _ := pollChangeRes["events"].([]any)
+		if len(changeEvents) != 1 {
+			t.Fatalf("expected 1 initial change.updated event, got %d: %v", len(changeEvents), pollChangeRes)
+		}
+		chEv0, _ := changeEvents[0].(map[string]any)
+		chData, _ := chEv0["data"].(map[string]any)
+		if num, _ := chData["change_number"].(float64); int(num) != mcpChPayload.ChangeNumber {
+			t.Fatalf("expected change_number %d, got %v", mcpChPayload.ChangeNumber, chData["change_number"])
+		}
+		if chData["status"] != "NEW" {
+			t.Fatalf("expected status NEW, got %v", chData["status"])
+		}
+
+		// Live Resource Subscription: resources/subscribe -> notifications/resources/updated
+		pr, pw := io.Pipe()
+		outBuf := &mcpSyncBuf{}
+		srv := mcp.NewServer("test", func(ctx context.Context, args []string, stdin, wd, profile string) (string, string, int) {
+			var stdoutBuf, stderrBuf bytes.Buffer
+			targetWD := workDir
+			if strings.TrimSpace(wd) != "" {
+				targetWD = wd
+			}
+			childEnv := &Env{
+				Stdin:   strings.NewReader(stdin),
+				Stdout:  &stdoutBuf,
+				Stderr:  &stderrBuf,
+				WorkDir: targetWD,
+				Profile: profile,
+				Sleep:   func(context.Context, time.Duration) error { return nil },
+			}
+			code := Execute(ctx, args, childEnv)
+			return stdoutBuf.String(), stderrBuf.String(), code
+		}, mcp.WithPollInterval(50*time.Millisecond))
+
+		serveCtx, serveCancel := context.WithCancel(context.Background())
+		defer serveCancel()
+		serveDone := make(chan error, 1)
+		go func() {
+			serveDone <- srv.Serve(serveCtx, pr, outBuf)
+		}()
+
+		waitForOut := func(desc string, pred func(string) bool) {
+			t.Helper()
+			deadline := time.Now().Add(5 * time.Second)
+			for !pred(outBuf.String()) {
+				if time.Now().After(deadline) {
+					t.Fatalf("timed out waiting for %s; output:\n%s", desc, outBuf.String())
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+
+		subURI := "gerrit://changes/" + mcpChNum + "/comments"
+		if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}`+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		waitForOut("initialize response", func(s string) bool {
+			_, ok := parseMCPResponsesByID(t, s)[1]
+			return ok
+		})
+
+		if _, err := io.WriteString(pw, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":%q}}`, subURI)+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		waitForOut("resources/subscribe response", func(s string) bool {
+			by := parseMCPResponsesByID(t, s)
+			if _, ok := by[2]; ok {
+				requireMCPResultMap(t, by, 2, "resources/subscribe")
+				return true
+			}
+			return false
+		})
+
+		runCLI(t, workDir, "", "comment", mcpChNum, "--file", "mcp_live.go", "--line", "1", "-m", "MCP live subscription test", "--json").wantCode(t, apperr.ExitOK)
+
+		waitForOut("notifications/resources/updated for "+subURI, func(s string) bool {
+			for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				var msg map[string]any
+				if err := json.Unmarshal([]byte(line), &msg); err != nil {
+					continue
+				}
+				if msg["method"] != "notifications/resources/updated" {
+					continue
+				}
+				params, _ := msg["params"].(map[string]any)
+				if params["uri"] == subURI {
+					return true
+				}
+			}
+			return false
+		})
+
+		if _, err := io.WriteString(pw, fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"resources/unsubscribe","params":{"uri":%q}}`, subURI)+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		waitForOut("resources/unsubscribe response", func(s string) bool {
+			by := parseMCPResponsesByID(t, s)
+			if _, ok := by[3]; ok {
+				requireMCPResultMap(t, by, 3, "resources/unsubscribe")
+				return true
+			}
+			return false
+		})
+
+		if err := pw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-serveDone:
+			if err != nil {
+				t.Fatalf("Serve returned error after clean close: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve did not exit within 5s after closing pipe")
 		}
 	})
 }

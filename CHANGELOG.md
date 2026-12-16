@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0
+
+### MCP Code Mode, Resources, Prompts & Events
+
+- **MCP Code Mode & `gerrit_profiles`:** Added `outputSchema` to all 11 MCP tools (including new read-only `gerrit_profiles` tool), `gerrit://schema/types.d.ts` (`declare namespace gerrit` TypeScript declarations), and `gerrit://schema/tools.json` (machine-readable tool and event schema catalog).
+- **MCP Resources, Templates & Subscriptions:** Added static resources (`gerrit://mine`, `gerrit://incoming`, `gerrit://profiles`, `gerrit://schema/types.d.ts`, `gerrit://schema/tools.json`), change templates (`gerrit://changes/{change_id}`, `/diff`, `/comments`, `/files`, `/revisions`, `/file/{path}`, supporting `?profile=<name>`), and `resources/subscribe` / `resources/unsubscribe` polling with `notifications/resources/updated`.
+- **MCP Workflow Prompts:** Added `prompts/list` and `prompts/get` for `review-change`, `address-comments`, `summarize-change`, and `triage-incoming`.
+- **SEP-3415 MCP Events (`io.modelcontextprotocol/events`):** Advertised the `io.modelcontextprotocol/events` extension capability (`2026-07-28` and earlier negotiated versions `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) and implemented `events/list`, cursor-resilient `events/poll`, and `events/stream` (`notifications/events/event`) for `gerrit.change.updated`, `gerrit.comment.created`, and `gerrit.incoming.updated`.
+- **Async Concurrency, Cancellation, Progress & Logging:** Dispatched `tools/call`, `resources/read`, `events/poll`, and `events/stream` concurrently with `notifications/cancelled`, `_meta.progressToken` (`notifications/progress`), and `logging/setLevel` (`notifications/message`).
+- **New `ger mcp` flags & live verification:** Added `--read-only` (hide and reject mutating tools) and `--poll-interval` (subscription and event stream cadence), upgraded live local Gerrit MCP integration tests (`integration_full_api_test.go`), and updated plugin metadata and documentation.
+
 ## 1.4.0
 
 ### Features & reliability
