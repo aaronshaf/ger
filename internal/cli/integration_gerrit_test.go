@@ -381,7 +381,10 @@ func TestLocalGerritIntegration(t *testing.T) {
 
 	// 6. Reviewers & attention set with real second account (`bob`).
 	t.Run("reviewers and attention set", func(t *testing.T) {
-		runCLI(t, repoDir, "", "add-reviewer", changeNum, g.reviewer, "--json").wantCode(t, apperr.ExitOK)
+		runCLI(t, repoDir, "", "add-reviewer", "-c", changeNum, g.reviewer, "--json").wantCode(t, apperr.ExitOK)
+		rBadRev := runCLI(t, repoDir, "", "add-reviewer", "-c", changeNum, "nonexistent-user-xyz", "--json")
+		rBadRev.wantCode(t, apperr.ExitError)
+		rBadRev.wantOut(t, `"partial_failure"`)
 		rRevs := runCLI(t, repoDir, "", "reviewers", changeNum, "--json")
 		rRevs.wantCode(t, apperr.ExitOK)
 		rRevs.wantOut(t, "Bob Reviewer")

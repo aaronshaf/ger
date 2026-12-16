@@ -119,6 +119,7 @@ var commandGroupMap = map[string]string{
 	"status":   groupAdmin,
 	"doctor":   groupAdmin,
 	"profiles": groupAdmin,
+	"mcp":      groupAdmin,
 	"access":   groupAdmin,
 	"config":   groupAdmin,
 	"plugins":  groupAdmin,

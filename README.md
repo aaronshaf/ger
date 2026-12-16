@@ -31,13 +31,30 @@ Prebuilt static binaries for macOS, Linux, and Windows are also available on the
 
 ### Configuration
 
-Credentials are stored in `~/.ger/config.json` (mode `0600`). Create the file with `ger setup`, or supply credentials through environment variables:
+Credentials are stored in `~/.ger/config.json` (mode `0600`). Create the file with `ger setup`, manage multiple Gerrit hosts with named profiles (`ger setup --profile <name> [--default]`, `ger profiles [list|use|delete]`, global `--profile <name>` / `GER_PROFILE`, or automatic matching by git remote hostname), or supply credentials through environment variables:
 
 - `GERRIT_HOST`
 - `GERRIT_USERNAME`
 - `GERRIT_PASSWORD`
 
-Run `ger status` to confirm the connection and `ger doctor` to check auth, server version, the git remote, the `commit-msg` hook, and the `HEAD` Change-Id.
+Run `ger status` to confirm the connection and `ger doctor` to check auth, active profile, server version, the git remote, the `commit-msg` hook, and the `HEAD` Change-Id.
+
+### Built-in MCP Server (`ger mcp`)
+
+`ger` includes a zero-dependency stdio Model Context Protocol (MCP) server for AI coding clients (Claude Code, Cursor, T3 Code, Codex, etc.):
+
+```json
+{
+  "mcpServers": {
+    "ger": {
+      "command": "ger",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+It exposes 10 typed tools (`gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, and `gerrit_api`) with MCP tool annotations and `structuredContent`.
 
 ## Key Features
 
@@ -174,8 +191,10 @@ ger completion zsh > "${fpath[1]}/_ger"
 ## Testing
 
 ```bash
-make cover                # unit tests; fails below 100.0% statement coverage
-make integration-gerrit   # boot a disposable local Gerrit container on 127.0.0.1 and run live tests
+make cover                     # unit tests; fails on any uncovered statement (100.0% gate)
+make integration-gerrit        # boot a disposable local Gerrit 3.6.8 container and run live tests
+make integration-gerrit-latest # run live tests against local Gerrit 3.11.2
+make integration-gerrit-matrix # run live tests against both Gerrit 3.6.8 and 3.11.2
 ```
 
 `make integration-gerrit` uses a local container only. It never contacts a remote Gerrit server.

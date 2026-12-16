@@ -15,30 +15,49 @@ import (
 )
 
 func newSetupCmd(env *Env) *cobra.Command {
-	return &cobra.Command{
+	var setDefault bool
+	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Configure Gerrit credentials",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSetup(cmd.Context(), env)
+			return runSetupWithOptions(cmd.Context(), env, env.Profile, setDefault)
 		},
 	}
+	cmd.Flags().BoolVar(&setDefault, "default", false, "Set this named profile as defaultProfile (used with --profile)")
+	return cmd
 }
 
 func newInitCmd(env *Env) *cobra.Command {
-	return &cobra.Command{
+	var setDefault bool
+	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Initialize Gerrit credentials (alias for setup)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSetup(cmd.Context(), env)
+			return runSetupWithOptions(cmd.Context(), env, env.Profile, setDefault)
 		},
 	}
+	cmd.Flags().BoolVar(&setDefault, "default", false, "Set this named profile as defaultProfile (used with --profile)")
+	return cmd
 }
 
 func runSetup(ctx context.Context, env *Env) error {
+	return runSetupWithOptions(ctx, env, env.Profile, false)
+}
+
+func runSetupWithOptions(ctx context.Context, env *Env, profileName string, setDefault bool) error {
 	s := env.outStyle()
-	existing, _ := config.Read(nil)
+	profileName = strings.TrimSpace(profileName)
+	var existing *config.Config
+	if profileName != "" {
+		if err := config.ValidateProfileName(profileName); err != nil {
+			return err
+		}
+		existing, _ = config.ReadWithOptions(nil, config.ReadOptions{Profile: profileName})
+	} else {
+		existing, _ = config.Read(nil)
+	}
 
 	env.println(s.Bold("Gerrit CLI Setup"))
 	env.println("")
@@ -159,7 +178,11 @@ func runSetup(ctx context.Context, env *Env) error {
 	}
 	env.println(s.Green("Successfully authenticated"))
 
-	if err := config.Write(cfg); err != nil {
+	if profileName != "" {
+		if err := config.WriteProfile(profileName, cfg, setDefault); err != nil {
+			return err
+		}
+	} else if err := config.Write(cfg); err != nil {
 		return err
 	}
 	env.println("")

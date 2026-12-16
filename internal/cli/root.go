@@ -51,6 +51,7 @@ type Env struct {
 	Stdout  io.Writer
 	Stderr  io.Writer
 	WorkDir string
+	Profile string
 	Version string
 	// Sleep overrides time-based sleeps in tests (e.g. build-status --watch).
 	Sleep func(context.Context, time.Duration) error
@@ -90,8 +91,31 @@ func (e *Env) now() time.Time {
 	return time.Now()
 }
 
+func (e *Env) repoRemoteHosts(ctx context.Context) []string {
+	seen := map[string]bool{}
+	var hosts []string
+	for _, dir := range []string{"fetch", "push"} {
+		for _, rawURL := range git.Remotes(ctx, e.WorkDir, dir) {
+			h := git.ExtractRemoteHostname(rawURL)
+			if h != "" && !seen[h] {
+				seen[h] = true
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	return hosts
+}
+
+func (e *Env) readConfig(ctx context.Context, warn io.Writer) (*config.Config, error) {
+	opts := config.ReadOptions{Profile: e.Profile}
+	if strings.TrimSpace(opts.Profile) == "" && strings.TrimSpace(os.Getenv("GER_PROFILE")) == "" {
+		opts.RemoteHosts = e.repoRemoteHosts(ctx)
+	}
+	return config.ReadWithOptions(warn, opts)
+}
+
 func (e *Env) client() (*gerrit.Client, *config.Config, error) {
-	cfg, err := config.Read(e.Stderr)
+	cfg, err := e.readConfig(context.Background(), e.Stderr)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -298,22 +322,21 @@ OUTPUT FORMATS
 
 AUTO-DETECTION
   Commands that auto-detect from HEAD's Change-Id footer when change-id is omitted:
-    show, diff, cat, revisions, related, comments, comment, drafts, review,
-    vote, build-status, topic, hashtags, attention, rebase, revert, move,
-    cherry-pick, private, extract-url, retrigger, files, reviewers,
-    add-reviewer, remove-reviewer, abandon, restore, set-ready, set-wip,
-    submit, open, failures`,
+` + autoDetectCommandsHelp,
 	}
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.CompletionOptions.HiddenDefaultCmd = false
+	root.PersistentFlags().StringVar(&env.Profile, "profile", env.Profile, "Named config profile from ~/.ger/config.json (overrides GER_PROFILE and git remote auto-matching)")
 
 	root.AddCommand(
 		newSetupCmd(env),
 		newInitCmd(env),
 		newStatusCmd(env),
 		newDoctorCmd(env),
+		newProfilesCmd(env),
+		newMCPCmd(env),
 		newShowCmd(env),
 		newDiffCmd(env),
 		newCatCmd(env),
@@ -373,6 +396,7 @@ AUTO-DETECTION
 	attachChangesExtCmds(root, env)
 
 	root.InitDefaultCompletionCmd()
+	registerCommandGroups(root)
 	return root
 }
 

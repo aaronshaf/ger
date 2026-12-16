@@ -272,6 +272,24 @@ ger api --anonymous /config/server/version     # no auth and no /a/ prefix
 
 Use a named command when one exists. Use `ger api` for endpoints without a wrapper.
 
+## Multi-host profiles and MCP server
+
+`ger` supports multiple named Gerrit hosts in `~/.ger/config.json` without breaking single-host configs:
+
+```bash
+ger setup --profile work --default         # save a named profile
+ger profiles                               # list named profiles (passwords never printed)
+ger profiles use work                      # set default profile
+ger profiles delete old-host               # delete a named profile
+ger --profile aosp mine                    # override per invocation (or set GER_PROFILE)
+```
+
+When `--profile` and `GER_PROFILE` are unset inside a git repo, `ger` automatically matches your git remote hostname against configured profiles.
+
+For native MCP clients, `ger mcp` runs a built-in stdio JSON-RPC 2.0 MCP server exposing `gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, and `gerrit_api` (each supporting optional `profile` and `work_dir` arguments).
+
+Note: `ger add-reviewer` exits with code `1` when one or more reviewers fail to be added, while still emitting complete `--json`/`--xml`/pretty per-reviewer results.
+
 ## Safety notes for agents
 
 - Read before you write. Run `ger show` or `ger comments` before you vote, reply, or change state.

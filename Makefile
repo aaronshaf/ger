@@ -2,7 +2,7 @@
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/aaronshaf/ger/internal/cli.Version=$(VERSION)
-PROD_PKGS := ./cmd/ger ./internal/apperr ./internal/cli ./internal/config ./internal/gerrit ./internal/git ./internal/output
+PROD_PKGS := ./cmd/ger ./internal/apperr ./internal/cli ./internal/config ./internal/gerrit ./internal/git ./internal/mcp ./internal/output
 ALL_TEST_PKGS := $(PROD_PKGS)
 MIN_COV ?= 100.0
 FUZZ_TIME ?= 2s

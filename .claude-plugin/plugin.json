@@ -1,7 +1,13 @@
 {
   "name": "ger",
-  "version": "1.3.0",
-  "description": "Claude Code skill for working with Gerrit Code Review using the ger CLI tool. Provides expertise in Gerrit workflows, code review best practices, and ger command usage.",
+  "version": "1.4.0",
+  "description": "Claude Code skill and built-in MCP server for working with Gerrit Code Review using the ger CLI tool. Provides expertise in Gerrit workflows, code review best practices, and direct MCP tool access.",
+  "mcpServers": {
+    "ger": {
+      "command": "ger",
+      "args": ["mcp"]
+    }
+  },
   "author": {
     "name": "Aaron Shafovaloff",
     "url": "https://github.com/aaronshaf"

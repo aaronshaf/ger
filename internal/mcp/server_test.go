@@ -86,19 +86,19 @@ func TestServeInitializePingNotificationsAndErrors(t *testing.T) {
 		t.Fatalf("unexpected init1: %+v", init1)
 	}
 
-	// 3: unknown protocol version falls back to 2025-03-26
+	// 3: unknown protocol version falls back to 2025-06-18
 	r2 := decodeRPCResponse(t, lines[2])
 	var init2 initializeResult
 	_ = json.Unmarshal(mustMarshal(t, r2.Result), &init2)
-	if init2.ProtocolVersion != "2025-03-26" {
+	if init2.ProtocolVersion != "2025-06-18" || init2.Instructions == "" {
 		t.Fatalf("unexpected init2: %+v", init2)
 	}
 
-	// 4: omitted params defaults to 2025-03-26
+	// 4: omitted params defaults to 2025-06-18
 	r3 := decodeRPCResponse(t, lines[3])
 	var init3 initializeResult
 	_ = json.Unmarshal(mustMarshal(t, r3.Result), &init3)
-	if init3.ProtocolVersion != "2025-03-26" {
+	if init3.ProtocolVersion != "2025-06-18" {
 		t.Fatalf("unexpected init3: %+v", init3)
 	}
 
@@ -156,16 +156,16 @@ func TestToolsList(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := map[string]toolAnnotations{
-		"gerrit_show":          {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true},
-		"gerrit_diff":          {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true},
-		"gerrit_cat":           {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true},
-		"gerrit_comments":      {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true},
-		"gerrit_search":        {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true},
-		"gerrit_files":         {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true},
-		"gerrit_review":        {ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false},
-		"gerrit_drafts":        {ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false},
-		"gerrit_change_action": {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false},
-		"gerrit_api":           {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false},
+		"gerrit_show":          {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_diff":          {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_cat":           {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_comments":      {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_search":        {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_files":         {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_review":        {ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false, OpenWorldHint: true},
+		"gerrit_drafts":        {ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false, OpenWorldHint: true},
+		"gerrit_change_action": {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
+		"gerrit_api":           {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 	}
 	if len(res.Tools) != len(expected) {
 		t.Fatalf("expected %d tools, got %d", len(expected), len(res.Tools))
@@ -175,11 +175,13 @@ func TestToolsList(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected tool %q", tool.Name)
 		}
-		if tool.Description == "" {
-			t.Fatalf("tool %q missing description", tool.Name)
+		if tool.Description == "" || tool.Annotations.Title == "" {
+			t.Fatalf("tool %q missing description or title", tool.Name)
 		}
-		if tool.Annotations != wantAnn {
-			t.Fatalf("tool %q annotations = %+v, want %+v", tool.Name, tool.Annotations, wantAnn)
+		gotAnn := tool.Annotations
+		gotAnn.Title = ""
+		if gotAnn != wantAnn {
+			t.Fatalf("tool %q annotations = %+v, want %+v", tool.Name, gotAnn, wantAnn)
 		}
 		if tool.InputSchema.Type != "object" {
 			t.Fatalf("tool %q schema type = %q", tool.Name, tool.InputSchema.Type)
@@ -743,6 +745,33 @@ func TestServeContextAndIOErrors(t *testing.T) {
 	_ = json.Unmarshal(mustMarshal(t, decodeRPCResponse(t, bigOut.String()).Result), &ctr)
 	if ctr.IsError || ctr.Content[0].Text != bigText {
 		t.Fatalf("large payload mismatch: len=%d", len(ctr.Content[0].Text))
+	}
+
+	// StructuredContent populated for JSON objects & panic recovery returns isError: true
+	rawStruct, err := runSingleRequest(t, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"gerrit_show","arguments":{"change_id":"123"}}}`,
+		func(context.Context, []string, string, string, string) (string, string, int) {
+			return `{"status":"success","change_number":123}`, "", 0
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scRes callToolResult
+	_ = json.Unmarshal(mustMarshal(t, decodeRPCResponse(t, rawStruct).Result), &scRes)
+	if scRes.IsError || scRes.StructuredContent["status"] != "success" {
+		t.Fatalf("expected structuredContent, got %+v", scRes)
+	}
+
+	rawPanic, err := runSingleRequest(t, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"gerrit_show","arguments":{}}}`,
+		func(context.Context, []string, string, string, string) (string, string, int) {
+			panic("unexpected crash")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var panicRes callToolResult
+	_ = json.Unmarshal(mustMarshal(t, decodeRPCResponse(t, rawPanic).Result), &panicRes)
+	if !panicRes.IsError || !strings.Contains(panicRes.Content[0].Text, "unexpected crash") {
+		t.Fatalf("expected panic recovery as isError:true, got %+v", panicRes)
 	}
 }
 

@@ -16,9 +16,12 @@ import (
 
 const (
 	jsonrpcVersion        = "2.0"
-	latestProtocolVersion = "2025-03-26"
+	latestProtocolVersion = "2025-06-18"
+	marchProtocolVersion  = "2025-03-26"
 	compatProtocolVersion = "2024-11-05"
 	maxScannerBuffer      = 10 * 1024 * 1024
+
+	serverInstructions = "Gerrit Code Review MCP server backed by ger. Omit change_id to auto-detect from HEAD's Change-Id footer in work_dir. Pass profile to target a named ~/.ger/config.json profile, or omit to auto-match by git remote. Use gerrit_api for any Gerrit REST endpoint not covered by a dedicated tool."
 
 	codeParseError     = -32700
 	codeInvalidRequest = -32600
@@ -124,6 +127,7 @@ type initializeResult struct {
 	ProtocolVersion string       `json:"protocolVersion"`
 	Capabilities    capabilities `json:"capabilities"`
 	ServerInfo      serverInfo   `json:"serverInfo"`
+	Instructions    string       `json:"instructions,omitempty"`
 }
 
 type capabilities struct {
@@ -150,8 +154,9 @@ type textContent struct {
 }
 
 type callToolResult struct {
-	Content []textContent `json:"content"`
-	IsError bool          `json:"isError"`
+	Content           []textContent  `json:"content"`
+	StructuredContent map[string]any `json:"structuredContent,omitempty"`
+	IsError           bool           `json:"isError"`
 }
 
 type commonArgs struct {
@@ -160,9 +165,11 @@ type commonArgs struct {
 }
 
 type toolAnnotations struct {
-	ReadOnlyHint    bool `json:"readOnlyHint"`
-	DestructiveHint bool `json:"destructiveHint"`
-	IdempotentHint  bool `json:"idempotentHint"`
+	Title           string `json:"title,omitempty"`
+	ReadOnlyHint    bool   `json:"readOnlyHint"`
+	DestructiveHint bool   `json:"destructiveHint"`
+	IdempotentHint  bool   `json:"idempotentHint"`
+	OpenWorldHint   bool   `json:"openWorldHint"`
 }
 
 type jsonSchema struct {
@@ -250,13 +257,15 @@ func (s *Server) handleInitialize(id, rawParams json.RawMessage) *rpcResponse {
 		}
 	}
 	pv := latestProtocolVersion
-	if params.ProtocolVersion == compatProtocolVersion || params.ProtocolVersion == latestProtocolVersion {
+	switch params.ProtocolVersion {
+	case compatProtocolVersion, marchProtocolVersion, latestProtocolVersion:
 		pv = params.ProtocolVersion
 	}
 	return resultResponse(id, initializeResult{
 		ProtocolVersion: pv,
 		Capabilities:    capabilities{Tools: struct{}{}},
 		ServerInfo:      serverInfo{Name: "ger", Version: s.version},
+		Instructions:    serverInstructions,
 	})
 }
 
@@ -289,17 +298,33 @@ func (s *Server) handleToolsCall(ctx context.Context, id, rawParams json.RawMess
 	if err != nil {
 		return errorResponse(id, codeInvalidParams, "Invalid params: "+err.Error())
 	}
-	stdout, stderr, exitCode := s.run(ctx, cliArgs, stdin, common.WorkDir, common.Profile)
+	stdout, stderr, exitCode := s.safeRun(ctx, cliArgs, stdin, common.WorkDir, common.Profile)
 	if exitCode != 0 {
 		return resultResponse(id, callToolResult{
 			Content: []textContent{{Type: "text", Text: bestErrorText(stdout, stderr, exitCode)}},
 			IsError: true,
 		})
 	}
-	return resultResponse(id, callToolResult{
+	res := callToolResult{
 		Content: []textContent{{Type: "text", Text: stdout}},
 		IsError: false,
-	})
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(stdout), &obj); err == nil && obj != nil {
+		res.StructuredContent = obj
+	}
+	return resultResponse(id, res)
+}
+
+func (s *Server) safeRun(ctx context.Context, args []string, stdin, workDir, profile string) (stdout, stderr string, exitCode int) {
+	defer func() {
+		if r := recover(); r != nil {
+			stdout = ""
+			stderr = fmt.Sprintf("internal error: %v", r)
+			exitCode = 70
+		}
+	}()
+	return s.run(ctx, args, stdin, workDir, profile)
 }
 
 func bestErrorText(stdout, stderr string, exitCode int) string {
@@ -349,16 +374,16 @@ func withCommonProps(props map[string]schemaProp) map[string]schemaProp {
 	return props
 }
 
-func readOnlyAnnotations() toolAnnotations {
-	return toolAnnotations{ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true}
+func readOnlyAnnotations(title string) toolAnnotations {
+	return toolAnnotations{Title: title, ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true}
 }
 
-func writeNonDestructiveAnnotations() toolAnnotations {
-	return toolAnnotations{ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false}
+func writeNonDestructiveAnnotations(title string) toolAnnotations {
+	return toolAnnotations{Title: title, ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false, OpenWorldHint: true}
 }
 
-func destructiveAnnotations() toolAnnotations {
-	return toolAnnotations{ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false}
+func destructiveAnnotations(title string) toolAnnotations {
+	return toolAnnotations{Title: title, ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true}
 }
 
 type showArgs struct {
@@ -468,9 +493,8 @@ func buildComments(a commentsArgs) ([]string, string, error) {
 }
 
 type searchArgs struct {
-	Query    string `json:"query"`
-	Limit    int    `json:"limit"`
-	Detailed bool   `json:"detailed"`
+	Query string `json:"query"`
+	Limit int    `json:"limit"`
 }
 
 func buildSearch(a searchArgs) ([]string, string, error) {
@@ -863,7 +887,7 @@ func registeredTools() []toolDef {
 						"patchset":  {Type: "integer", Description: "Specific patchset number"},
 					}),
 				},
-				Annotations: readOnlyAnnotations(),
+				Annotations: readOnlyAnnotations("Show Gerrit Change"),
 			},
 			build: wrapHandler(buildShow),
 		},
@@ -881,7 +905,7 @@ func registeredTools() []toolDef {
 						"files_only": {Type: "boolean", Description: "List changed files only"},
 					}),
 				},
-				Annotations: readOnlyAnnotations(),
+				Annotations: readOnlyAnnotations("Diff Gerrit Change"),
 			},
 			build: wrapHandler(buildDiff),
 		},
@@ -899,7 +923,7 @@ func registeredTools() []toolDef {
 					}),
 					Required: []string{"file"},
 				},
-				Annotations: readOnlyAnnotations(),
+				Annotations: readOnlyAnnotations("Read File Content"),
 			},
 			build: wrapHandler(buildCat),
 		},
@@ -918,7 +942,7 @@ func registeredTools() []toolDef {
 						"patchset":   {Type: "integer", Description: "Filter to a specific patchset number"},
 					}),
 				},
-				Annotations: readOnlyAnnotations(),
+				Annotations: readOnlyAnnotations("List Change Comments"),
 			},
 			build: wrapHandler(buildComments),
 		},
@@ -929,13 +953,12 @@ func registeredTools() []toolDef {
 				InputSchema: jsonSchema{
 					Type: "object",
 					Properties: withCommonProps(map[string]schemaProp{
-						"query":    {Type: "string", Description: "Gerrit search query (e.g. 'is:open owner:self')"},
-						"limit":    {Type: "integer", Description: "Maximum number of changes to return"},
-						"detailed": {Type: "boolean", Description: "Include detailed fields (always included in JSON output)"},
+						"query": {Type: "string", Description: "Gerrit search query (e.g. 'is:open owner:self')"},
+						"limit": {Type: "integer", Description: "Maximum number of changes to return"},
 					}),
 					Required: []string{"query"},
 				},
-				Annotations: readOnlyAnnotations(),
+				Annotations: readOnlyAnnotations("Search Gerrit Changes"),
 			},
 			build: wrapHandler(buildSearch),
 		},
@@ -952,7 +975,7 @@ func registeredTools() []toolDef {
 						"mode":      {Type: "string", Description: "Listing mode", Enum: []string{"files", "revisions", "related"}, Default: "files"},
 					}),
 				},
-				Annotations: readOnlyAnnotations(),
+				Annotations: readOnlyAnnotations("List Files, Revisions, or Relations"),
 			},
 			build: wrapHandler(buildFiles),
 		},
@@ -977,7 +1000,7 @@ func registeredTools() []toolDef {
 						"omit_duplicates": {Type: "boolean", Description: "Omit comments identical to existing ones"},
 					}),
 				},
-				Annotations: writeNonDestructiveAnnotations(),
+				Annotations: writeNonDestructiveAnnotations("Submit Gerrit Review"),
 			},
 			build: wrapHandler(buildReview),
 		},
@@ -1000,7 +1023,7 @@ func registeredTools() []toolDef {
 						"notify":     {Type: "string", Description: "Notification level (for publish)", Enum: []string{"none", "owner", "owner_reviewers", "all"}},
 					}),
 				},
-				Annotations: writeNonDestructiveAnnotations(),
+				Annotations: writeNonDestructiveAnnotations("Manage Draft Comments"),
 			},
 			build: wrapHandler(buildDrafts),
 		},
@@ -1033,7 +1056,7 @@ func registeredTools() []toolDef {
 					}),
 					Required: []string{"action"},
 				},
-				Annotations: destructiveAnnotations(),
+				Annotations: destructiveAnnotations("Change Lifecycle Action"),
 			},
 			build: wrapHandler(buildChangeAction),
 		},
@@ -1053,7 +1076,7 @@ func registeredTools() []toolDef {
 					}),
 					Required: []string{"path"},
 				},
-				Annotations: destructiveAnnotations(),
+				Annotations: destructiveAnnotations("Raw Gerrit REST API"),
 			},
 			build: wrapHandler(buildAPI),
 		},

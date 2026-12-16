@@ -49,7 +49,7 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 	if pathErr == nil {
 		cfgInfo, statErr = os.Stat(cfgPath)
 	}
-	cfg, cfgErr := config.Read(io.Discard)
+	cfg, cfgErr := env.readConfig(ctx, io.Discard)
 	switch {
 	case cfgErr != nil:
 		checks = append(checks, doctorCheck{
@@ -65,10 +65,14 @@ func runDoctorChecks(ctx context.Context, env *Env) []doctorCheck {
 				Detail: fmt.Sprintf("%s (permissions %04o are accessible by group/others; run: chmod 600 %s)", cfgPath, cfgInfo.Mode().Perm(), cfgPath),
 			})
 		} else {
+			detail := fmt.Sprintf("%s (%s)", cfgPath, cfg.NormalizedHost())
+			if cfg.ActiveProfile != "" {
+				detail = fmt.Sprintf("%s (profile: %s, %s)", cfgPath, cfg.ActiveProfile, cfg.NormalizedHost())
+			}
 			checks = append(checks, doctorCheck{
 				Name:   "config",
 				Status: "ok",
-				Detail: fmt.Sprintf("%s (%s)", cfgPath, cfg.NormalizedHost()),
+				Detail: detail,
 			})
 		}
 	default:

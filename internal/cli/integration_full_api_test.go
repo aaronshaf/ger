@@ -444,8 +444,20 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 				t.Setenv("GERRIT_USERNAME", g.reviewer)
 				t.Setenv("GERRIT_PASSWORD", g.reviewerPass)
 
-				runCLI(t, workDir, "", "ignore", chNum, "--json").wantCode(t, apperr.ExitOK)
-				runCLI(t, workDir, "", "ignore", chNum, "--unignore", "--json").wantCode(t, apperr.ExitOK)
+				// Change-level /ignore was removed in Gerrit 3.7+.
+				rIgn := runCLI(t, workDir, "", "ignore", chNum, "--json")
+				if gerritAtLeast(serverVersion, 3, 7) {
+					if rIgn.code != apperr.ExitOK && rIgn.code != apperr.ExitNotFound {
+						t.Fatalf("ignore unexpected exit %d: %s %s", rIgn.code, rIgn.stdout, rIgn.stderr)
+					}
+					rUnign := runCLI(t, workDir, "", "ignore", chNum, "--unignore", "--json")
+					if rUnign.code != apperr.ExitOK && rUnign.code != apperr.ExitNotFound {
+						t.Fatalf("ignore --unignore unexpected exit %d: %s %s", rUnign.code, rUnign.stdout, rUnign.stderr)
+					}
+				} else {
+					rIgn.wantCode(t, apperr.ExitOK)
+					runCLI(t, workDir, "", "ignore", chNum, "--unignore", "--json").wantCode(t, apperr.ExitOK)
+				}
 				// Change-level /reviewed was removed in Gerrit 3.6 in favor of Attention Set; accept 404.
 				rRev := runCLI(t, workDir, "", "mark-reviewed", chNum, "--json")
 				if rRev.code != apperr.ExitOK && rRev.code != apperr.ExitNotFound {
@@ -464,11 +476,19 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		rStars.wantOut(t, "feat: server-created change")
 		runCLI(t, workDir, "", "accounts", "stars", "remove", chNum, "--json").wantCode(t, apperr.ExitOK)
 
-		runCLI(t, workDir, "", "assignee", chNum, "--set", g.reviewer, "--json").wantCode(t, apperr.ExitOK)
-		rAsgn := runCLI(t, workDir, "", "assignee", chNum, "--json")
-		rAsgn.wantCode(t, apperr.ExitOK)
-		rAsgn.wantOut(t, "Bob Reviewer")
-		runCLI(t, workDir, "", "assignee", chNum, "--delete", "--json").wantCode(t, apperr.ExitOK)
+		// /assignee was removed in Gerrit 3.7+ in favor of Attention Set.
+		if gerritAtLeast(serverVersion, 3, 7) {
+			rAsgn := runCLI(t, workDir, "", "assignee", chNum, "--set", g.reviewer, "--json")
+			if rAsgn.code != apperr.ExitOK && rAsgn.code != apperr.ExitNotFound {
+				t.Fatalf("assignee --set unexpected exit %d: %s %s", rAsgn.code, rAsgn.stdout, rAsgn.stderr)
+			}
+		} else {
+			runCLI(t, workDir, "", "assignee", chNum, "--set", g.reviewer, "--json").wantCode(t, apperr.ExitOK)
+			rAsgn := runCLI(t, workDir, "", "assignee", chNum, "--json")
+			rAsgn.wantCode(t, apperr.ExitOK)
+			rAsgn.wantOut(t, "Bob Reviewer")
+			runCLI(t, workDir, "", "assignee", chNum, "--delete", "--json").wantCode(t, apperr.ExitOK)
+		}
 
 		// Votes list & delete (both bodyless DELETE and POST /delete with --notify).
 		runCLI(t, workDir, "", "vote", chNum, "--code-review", "+1", "--json").wantCode(t, apperr.ExitOK)
@@ -548,5 +568,34 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 			t.Fatalf("unexpected throwaway create-change output: %v\n%s", err, rTmp.stdout)
 		}
 		runCLI(t, workDir, "", "delete-change", strconv.Itoa(tmpPayload.ChangeNumber), "--json").wantCode(t, apperr.ExitOK)
+	})
+
+	// 7. Built-in `ger mcp` stdio server live against real local Gerrit.
+	t.Run("ger mcp stdio server", func(t *testing.T) {
+		mcpInput := strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+			`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gerrit_api","arguments":{"method":"GET","path":"/config/server/version"}}}`,
+			`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gerrit_search","arguments":{"query":"project:` + project + `","limit":5}}}`,
+		}, "\n") + "\n"
+		rMCP := runCLI(t, workDir, mcpInput, "mcp")
+		rMCP.wantCode(t, apperr.ExitOK)
+		lines := strings.Split(strings.TrimSpace(rMCP.stdout), "\n")
+		if len(lines) != 4 {
+			t.Fatalf("expected 4 MCP responses, got %d:\n%s", len(lines), rMCP.stdout)
+		}
+		if !strings.Contains(lines[0], `"2025-06-18"`) {
+			t.Fatalf("unexpected MCP initialize response: %s", lines[0])
+		}
+		if !strings.Contains(lines[1], `"gerrit_show"`) || !strings.Contains(lines[1], `"gerrit_api"`) {
+			t.Fatalf("unexpected MCP tools/list response: %s", lines[1])
+		}
+		if !strings.Contains(lines[2], serverVersion) || !strings.Contains(lines[2], `"isError":false`) {
+			t.Fatalf("expected server version %q in MCP gerrit_api response: %s", serverVersion, lines[2])
+		}
+		if !strings.Contains(lines[3], `"structuredContent"`) || !strings.Contains(lines[3], `"isError":false`) {
+			t.Fatalf("expected structuredContent in MCP gerrit_search response: %s", lines[3])
+		}
 	})
 }

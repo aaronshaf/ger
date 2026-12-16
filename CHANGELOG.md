@@ -2,11 +2,14 @@
 
 ## 1.4.0
 
-### Coverage and docs
+### Features & reliability
 
-- **Zero-gap coverage gate:** `make cover` now enforces 100.0% statement coverage and fails on any uncovered statement across the production packages.
-- **Bundled agent skill at full API parity:** `skills/gerrit-workflow/SKILL.md` covers the full `ger` command surface added in 1.3.0, including `ger api` and the admin namespaces for projects, accounts, groups, access, config, and plugins.
-- **README:** Documents the `ger status` and `ger doctor` checks, the testing targets, and the bundled skill.
+- **Built-in stdio MCP server (`ger mcp`):** Zero-dependency JSON-RPC 2.0 MCP server (`2025-06-18` / `2025-03-26` / `2024-11-05`) exposing 10 typed tools (`gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, `gerrit_api`) with full MCP tool annotations, `structuredContent`, strict `stdout` isolation, panic recovery, and `.claude-plugin/plugin.json` wiring.
+- **Multi-host named profiles:** Added backward-compatible `profiles` / `defaultProfile` support in `~/.ger/config.json`, global `--profile <name>` flag (`GER_PROFILE` env var), automatic profile selection matching git remote hostnames, `ger setup --profile <name> [--default]`, `ger profiles [list|use|delete]`, and active profile reporting in `ger doctor`.
+- **Grouped `ger --help`:** Organized all top-level commands into five Cobra command groups (*Changes & Review*, *Git & Worktrees*, *CI & Analytics*, *Projects, Accounts & Groups*, *Server Admin, Setup & Raw API*) and updated the `AUTO-DETECTION` help list to cover all v1.3.0 commands.
+- **Reliable `ger add-reviewer` exit codes:** Returns silent exit code `1` whenever one or more reviewers fail to be added while preserving structured `--json`, `--xml`, and pretty output.
+- **Multi-version live Gerrit integration matrix:** Expanded CI and `Makefile` (`make integration-gerrit-matrix`) to run live integration tests against both Gerrit `3.6.8` and `3.11.2`, including live `projects submit-requirements` CRUD verification on Gerrit 3.8+ and live stdio `ger mcp` verification.
+- **Zero-gap 100.0% coverage gate & updated docs:** `make cover` and CI enforce 100.0% statement coverage with `0` uncovered statements across all 8 production packages (including `cmd/ger` and `internal/mcp`), and [skills/gerrit-workflow/SKILL.md](skills/gerrit-workflow/SKILL.md) + [README.md](README.md) reflect the full command and MCP surface.
 
 ## 1.3.0
 

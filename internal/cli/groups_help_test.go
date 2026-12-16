@@ -12,8 +12,6 @@ func TestRegisterCommandGroupsAllTopLevelClassified(t *testing.T) {
 
 	root := newRoot(&Env{})
 	root.InitDefaultHelpCmd()
-	root.AddCommand(&cobra.Command{Use: "profiles", Short: "Manage named Gerrit profiles"})
-	registerCommandGroups(root)
 
 	wantGroups := map[string]string{
 		groupChanges:  "Changes & Review",
