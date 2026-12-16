@@ -25,7 +25,6 @@ var (
 	verifiedPlusRe  = regexp.MustCompile(`Verified\s*\+\s*1`)
 	verifiedMinusRe = regexp.MustCompile(`Verified\s*-\s*1`)
 	urlExtractRe    = regexp.MustCompile(`https?://[^\s<>"{}|\\^` + "`" + `\[\]]+`)
-	jenkinsFailRe   = regexp.MustCompile(`https://jenkins\.example\.com/job/[^/]+/\d+//build-summary-report/`)
 )
 
 // ParseBuildStatus determines build state from change messages.
@@ -387,9 +386,10 @@ func newExtractURLCmd(env *Env) *cobra.Command {
 
 func newFailuresCmd(env *Env) *cobra.Command {
 	var jsonOut, xmlOut bool
+	var authorFilter string
 	cmd := &cobra.Command{
 		Use:   "failures [change-id]",
-		Short: "Get the most recent build failure link from CI Bot",
+		Short: "Get the most recent CI build failure link from change messages",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
@@ -412,26 +412,29 @@ func newFailuresCmd(env *Env) *cobra.Command {
 				return err
 			}
 
+			filter := strings.ToLower(strings.TrimSpace(authorFilter))
 			link := ""
 			for i := len(messages) - 1; i >= 0; i-- {
 				m := messages[i]
-				if m.Author == nil {
+				if filter != "" {
+					if m.Author == nil {
+						continue
+					}
+					who := strings.ToLower(m.Author.Name)
+					if who == "" {
+						who = strings.ToLower(m.Author.Username)
+					}
+					if who == "" {
+						who = strings.ToLower(m.Author.Email)
+					}
+					if !strings.Contains(who, filter) {
+						continue
+					}
+				}
+				if !verifiedMinusRe.MatchString(m.Message) {
 					continue
 				}
-				who := strings.ToLower(m.Author.Name)
-				if who == "" {
-					who = strings.ToLower(m.Author.Username)
-				}
-				if who == "" {
-					who = strings.ToLower(m.Author.Email)
-				}
-				if !strings.Contains(who, "ci bot") {
-					continue
-				}
-				if !strings.Contains(m.Message, "Verified-1") {
-					continue
-				}
-				if match := jenkinsFailRe.FindString(m.Message); match != "" {
+				if match := urlExtractRe.FindString(m.Message); match != "" {
 					link = match
 					break
 				}
@@ -448,7 +451,7 @@ func newFailuresCmd(env *Env) *cobra.Command {
 					env.printf("  <change_id>%s</change_id>\n", output.EscapeXML(changeID))
 					env.println("</failures>")
 				default:
-					env.println("No build failure links found from CI Bot")
+					env.println("No build failure links found")
 				}
 				return nil
 			}
@@ -469,6 +472,7 @@ func newFailuresCmd(env *Env) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&authorFilter, "author", "", "Filter messages by CI bot author substring (case-insensitive)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	setXMLTag(cmd, "failures_result")

@@ -312,7 +312,7 @@ func (s *Server) seedDefaults() {
 			Author:         &gerrit.AccountInfo{AccountID: 1003, Name: "CI Bot", Email: "ci@example.com"},
 			Date:           "2026-01-12 14:15:00.000000000",
 			RevisionNumber: 3,
-			Message:        "Patch Set 3: Verified+1\n\nBuild Successful\nhttps://jenkins.example.com/job/demo/99//build-summary-report/",
+			Message:        "Patch Set 3: Verified+1\n\nBuild Successful\nhttps://jenkins.example.com/job/demo/99/build-summary-report/",
 		},
 	}
 

@@ -97,7 +97,7 @@ var (
 		Author:         &gerrit.AccountInfo{Name: "CI Bot"},
 		Date:           "2026-01-12 14:00:00.000000000",
 		RevisionNumber: 3,
-		Message:        "Patch Set 3:\n\nBuild Started https://jenkins.example.com/job/demo/99/",
+		Message:        "Patch Set 3:\n\nBuild Started https://ci.example.com/job/demo/99/",
 	}
 )
 
@@ -1053,9 +1053,9 @@ func TestCov95BuildStatusOneShotAndErrors(t *testing.T) {
 }
 
 func TestCov95FailuresLinkDiscovery(t *testing.T) {
-	const link = "https://jenkins.example.com/job/demo/123//build-summary-report/"
+	const link = "https://ci.example.com/job/demo/123/build-summary-report/"
 	failMsg := "Build Failed\n\nVerified-1 " + link
-	jenkins := func(name, username, email string) *gerrit.AccountInfo {
+	ciBot := func(name, username, email string) *gerrit.AccountInfo {
 		return &gerrit.AccountInfo{Name: name, Username: username, Email: email}
 	}
 
@@ -1069,45 +1069,53 @@ func TestCov95FailuresLinkDiscovery(t *testing.T) {
 	}{
 		{
 			name:    "found pretty",
-			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: jenkins("CI Bot", "", ""), Message: failMsg}},
+			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: ciBot("CI Bot", "", ""), Message: failMsg}},
 			wantOut: []string{link},
 		},
 		{
 			name:    "found JSON",
-			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: jenkins("CI Bot", "", ""), Message: failMsg}},
+			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: ciBot("CI Bot", "", ""), Message: failMsg}},
 			args:    []string{"--json"},
 			wantOut: []string{`"status": "found"`, `"change_id": "12345"`, `"url": "` + link + `"`},
 		},
 		{
 			name:    "found XML",
-			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: jenkins("CI Bot", "", ""), Message: failMsg}},
+			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: ciBot("CI Bot", "", ""), Message: failMsg}},
 			args:    []string{"--xml"},
 			wantOut: []string{"<failures>", "<status>found</status>", "<change_id>12345</change_id>", "<url>" + link + "</url>"},
 		},
 		{
-			name:    "match via Username when Name is empty",
-			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: jenkins("", "CI Bot", ""), Message: failMsg}},
+			name:    "author filter matches Name",
+			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: ciBot("Jenkins CI", "", ""), Message: failMsg}},
+			args:    []string{"--author", "jenkins"},
 			wantOut: []string{link},
 		},
 		{
-			name:    "match via Email when Name and Username are empty",
-			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: jenkins("", "", "CI Bot <ci@example.com>"), Message: failMsg}},
+			name:    "author filter matches Username when Name is empty",
+			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: ciBot("", "jenkins-bot", ""), Message: failMsg}},
+			args:    []string{"--author", "jenkins"},
+			wantOut: []string{link},
+		},
+		{
+			name:    "author filter matches Email when Name and Username are empty",
+			msgs:    []gerrit.MessageInfo{{ID: "f1", Author: ciBot("", "", "jenkins@example.com"), Message: failMsg}},
+			args:    []string{"--author", "jenkins"},
 			wantOut: []string{link},
 		},
 		{
 			name: "most recent matching message wins",
 			msgs: []gerrit.MessageInfo{
-				{ID: "old", Author: jenkins("CI Bot", "", ""), Message: "Verified-1 https://jenkins.example.com/job/demo/1//build-summary-report/"},
-				{ID: "new", Author: jenkins("CI Bot", "", ""), Message: failMsg},
+				{ID: "old", Author: ciBot("CI Bot", "", ""), Message: "Verified-1 https://ci.example.com/job/demo/1/build-summary-report/"},
+				{ID: "new", Author: ciBot("CI Bot", "", ""), Message: failMsg},
 			},
 			wantOut: []string{link},
-			noOut:   []string{"/job/demo/1//"},
+			noOut:   []string{"/job/demo/1/"},
 		},
 		{
 			name:     "not found pretty",
 			msgs:     nil,
 			wantCode: 0,
-			wantOut:  []string{"No build failure links found from CI Bot"},
+			wantOut:  []string{"No build failure links found"},
 		},
 		{
 			name:    "not found JSON",
@@ -1122,26 +1130,26 @@ func TestCov95FailuresLinkDiscovery(t *testing.T) {
 			wantOut: []string{"<status>not_found</status>", "<change_id>12345</change_id>"},
 		},
 		{
-			name:    "nil author is skipped",
+			name:    "nil author is skipped when author filter set",
 			msgs:    []gerrit.MessageInfo{{ID: "x", Author: nil, Message: failMsg}},
+			args:    []string{"--author", "jenkins", "--json"},
+			wantOut: []string{`"status": "not_found"`},
+		},
+		{
+			name:    "non-matching author is skipped when author filter set",
+			msgs:    []gerrit.MessageInfo{{ID: "x", Author: ciBot("Bob Reviewer", "bob", "bob@example.com"), Message: failMsg}},
+			args:    []string{"--author", "jenkins", "--json"},
+			wantOut: []string{`"status": "not_found"`},
+		},
+		{
+			name:    "message without Verified-1 is skipped",
+			msgs:    []gerrit.MessageInfo{{ID: "x", Author: ciBot("CI Bot", "", ""), Message: "Build failed " + link}},
 			args:    []string{"--json"},
 			wantOut: []string{`"status": "not_found"`},
 		},
 		{
-			name:    "non-Jenkins author is skipped",
-			msgs:    []gerrit.MessageInfo{{ID: "x", Author: jenkins("Bob Reviewer", "bob", "bob@example.com"), Message: failMsg}},
-			args:    []string{"--json"},
-			wantOut: []string{`"status": "not_found"`},
-		},
-		{
-			name:    "Jenkins message without Verified-1 is skipped",
-			msgs:    []gerrit.MessageInfo{{ID: "x", Author: jenkins("CI Bot", "", ""), Message: "Build failed " + link}},
-			args:    []string{"--json"},
-			wantOut: []string{`"status": "not_found"`},
-		},
-		{
-			name:    "Jenkins Verified-1 without a summary URL is skipped",
-			msgs:    []gerrit.MessageInfo{{ID: "x", Author: jenkins("CI Bot", "", ""), Message: "Verified-1 see logs"}},
+			name:    "Verified-1 without a URL is skipped",
+			msgs:    []gerrit.MessageInfo{{ID: "x", Author: ciBot("CI Bot", "", ""), Message: "Verified-1 see logs"}},
 			args:    []string{"--json"},
 			wantOut: []string{`"status": "not_found"`},
 		},

@@ -121,7 +121,7 @@ func TestCompiledBinaryE2E(t *testing.T) {
 			ID:             "m_start",
 			Date:           "2026-01-12 14:00:00.000000000",
 			RevisionNumber: 1,
-			Message:        "Patch Set 1:\n\nBuild Started https://jenkins.example.com/job/demo/1/",
+			Message:        "Patch Set 1:\n\nBuild Started https://ci.example.com/job/demo/1/",
 		},
 	}
 	srv.FileContents["big/file.txt"] = strings.Repeat("0123456789abcdef\n", 16*1024) // ~272KB (> OS pipe buffer)

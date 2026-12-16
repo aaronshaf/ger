@@ -209,7 +209,7 @@ ger analyze [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--repo <proj>] \
 ## Projects admin
 
 ```bash
-ger projects [--pattern "^canvas-.*"]
+ger projects [--pattern "^app-.*"]
 ger projects get|children|access|config|stats <project>
 ger projects create <project> [--parent <p>] [--description <d>]
 ger projects description|parent|head <project> [value]

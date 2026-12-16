@@ -143,7 +143,7 @@ func TestProjectsGroupsCIAnalyticsAndGitHelpers(t *testing.T) {
 	// build-status failure with --exit-status (exit 1)
 	srv.Messages["12345"] = []gerrit.MessageInfo{
 		{ID: "f1", Author: &gerrit.AccountInfo{Name: "CI Bot"}, Date: "2026-01-12 15:00:00", RevisionNumber: 3, Message: "Build Started"},
-		{ID: "f2", Author: &gerrit.AccountInfo{Name: "CI Bot"}, Date: "2026-01-12 15:05:00", RevisionNumber: 3, Message: "Patch Set 3: Verified-1\nhttps://jenkins.example.com/job/demo/100//build-summary-report/"},
+		{ID: "f2", Author: &gerrit.AccountInfo{Name: "CI Bot"}, Date: "2026-01-12 15:05:00", RevisionNumber: 3, Message: "Patch Set 3: Verified-1\nhttps://ci.example.com/job/demo/100/build-summary-report/"},
 	}
 	rFail := runCLI(t, "", "", "build-status", "12345", "--exit-status")
 	rFail.wantCode(t, 1)
@@ -157,7 +157,7 @@ func TestProjectsGroupsCIAnalyticsAndGitHelpers(t *testing.T) {
 	// failures finds the Jenkins Verified-1 URL
 	rFailures := runCLI(t, "", "", "failures", "12345", "--json")
 	rFailures.wantCode(t, 0)
-	rFailures.wantOut(t, `"status": "found"`, "demo/100//build-summary-report/")
+	rFailures.wantOut(t, `"status": "found"`, "demo/100/build-summary-report/")
 
 	// analyze JSON / XML / Markdown / CSV / --output
 	rAnalyze := runCLI(t, "", "", "analyze", "--start-date", "2026-01-01", "--end-date", "2026-12-31", "--json")
