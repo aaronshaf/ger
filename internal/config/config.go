@@ -25,6 +25,15 @@ type Config struct {
 	Username         string `json:"username"`
 	Password         string `json:"password"`
 	RetriggerComment string `json:"retriggerComment,omitempty"`
+	ActiveProfile    string `json:"-"`
+}
+
+// fileConfig is the full on-disk shape: flat top-level fields plus optional named profiles.
+type fileConfig struct {
+	Config
+	DefaultProfile string            `json:"defaultProfile,omitempty"`
+	Profiles       map[string]Config `json:"profiles,omitempty"`
+	migrated       bool
 }
 
 type legacyNestedConfig struct {
@@ -132,37 +141,17 @@ func Path() (string, error) {
 // legacy nested config if encountered, or falls back to GERRIT_HOST,
 // GERRIT_USERNAME, and GERRIT_PASSWORD environment variables.
 func Read(warn io.Writer) (*Config, error) {
-	p, err := Path()
-	if err == nil {
-		cfg, found, readErr := readFile(p, warn)
-		if readErr != nil {
-			return nil, readErr
-		}
-		if found {
-			return cfg, nil
-		}
-	}
-
-	if envCfg := readEnv(); envCfg != nil {
-		if err := envCfg.Validate(); err != nil {
-			return nil, apperr.Wrap(apperr.KindConfig, err, "Invalid environment configuration: %v", err)
-		}
-		return envCfg, nil
-	}
-
-	return nil, apperr.New(
-		apperr.KindConfig,
-		`Configuration not found. Run "ger setup" to set up your credentials or set GERRIT_HOST, GERRIT_USERNAME, and GERRIT_PASSWORD environment variables.`,
-	)
+	return ReadWithOptions(warn, ReadOptions{})
 }
 
-func readFile(p string, warn io.Writer) (*Config, bool, error) {
+// readFileConfig returns nil, nil when missing; it neither validates nor rewrites.
+func readFileConfig(p string, warn io.Writer) (*fileConfig, error) {
 	data, err := os.ReadFile(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
+			return nil, nil
 		}
-		return nil, false, apperr.Wrap(apperr.KindConfig, err, "Failed to read config file %s: %v", p, err)
+		return nil, apperr.Wrap(apperr.KindConfig, err, "Failed to read config file %s: %v", p, err)
 	}
 	if info, err := os.Stat(p); err == nil && runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		if warn != nil {
@@ -172,34 +161,26 @@ func readFile(p string, warn io.Writer) (*Config, bool, error) {
 
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 
-	// Check for legacy nested {"credentials": {...}} format.
 	var legacy legacyNestedConfig
 	if err := json.Unmarshal(data, &legacy); err == nil && legacy.Credentials != nil {
-		migrated := &Config{
-			Host:             NormalizeHost(legacy.Credentials.Host),
-			Username:         strings.TrimSpace(legacy.Credentials.Username),
-			Password:         legacy.Credentials.Password,
-			RetriggerComment: legacy.RetriggerComment,
-		}
-		if err := migrated.Validate(); err != nil {
-			return nil, true, err
-		}
-		if writeErr := Write(migrated); writeErr != nil && warn != nil {
-			fmt.Fprintf(warn, "Warning: Failed to save migrated config to disk: %v\n", writeErr)
-		}
-		return migrated, true, nil
+		return &fileConfig{
+			Config: Config{
+				Host:             NormalizeHost(legacy.Credentials.Host),
+				Username:         strings.TrimSpace(legacy.Credentials.Username),
+				Password:         legacy.Credentials.Password,
+				RetriggerComment: legacy.RetriggerComment,
+			},
+			migrated: true,
+		}, nil
 	}
 
-	var cfg Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, true, apperr.Wrap(apperr.KindConfig, err, "Failed to parse config file %s: %v", p, err)
+	var fc fileConfig
+	if err := json.Unmarshal(data, &fc); err != nil {
+		return nil, apperr.Wrap(apperr.KindConfig, err, "Failed to parse config file %s: %v", p, err)
 	}
-	cfg.Host = strings.TrimRight(strings.TrimSpace(cfg.Host), "/")
-	cfg.Username = strings.TrimSpace(cfg.Username)
-	if err := cfg.Validate(); err != nil {
-		return nil, true, err
-	}
-	return &cfg, true, nil
+	fc.Host = strings.TrimRight(strings.TrimSpace(fc.Host), "/")
+	fc.Username = strings.TrimSpace(fc.Username)
+	return &fc, nil
 }
 
 func readEnv() *Config {
@@ -232,10 +213,33 @@ var (
 )
 
 // Write validates and atomically writes cfg to ~/.ger/config.json with mode 0600.
+// Named profiles and the default profile already on disk are kept.
 func Write(cfg *Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	fc := &fileConfig{Config: *cfg}
+	if existing := loadExisting(); existing != nil {
+		fc.DefaultProfile = existing.DefaultProfile
+		fc.Profiles = existing.Profiles
+	}
+	return writeFileConfig(fc)
+}
+
+// loadExisting returns the readable config file, or nil when it is missing or unreadable.
+func loadExisting() *fileConfig {
+	p, err := Path()
+	if err != nil {
+		return nil
+	}
+	fc, err := readFileConfig(p, nil)
+	if err != nil {
+		return nil
+	}
+	return fc
+}
+
+func writeFileConfig(fc *fileConfig) error {
 	dir, err := Dir()
 	if err != nil {
 		return err
@@ -243,11 +247,10 @@ func Write(cfg *Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return apperr.Wrap(apperr.KindConfig, err, "Failed to create config directory %s: %v", dir, err)
 	}
-	normalized := *cfg
-	normalized.Host = strings.TrimRight(strings.TrimSpace(cfg.Host), "/")
-	normalized.Username = strings.TrimSpace(cfg.Username)
+	fc.Host = strings.TrimRight(strings.TrimSpace(fc.Host), "/")
+	fc.Username = strings.TrimSpace(fc.Username)
 
-	data, err := marshalConfig(&normalized, "", "  ")
+	data, err := marshalConfig(fc, "", "  ")
 	if err != nil {
 		return apperr.Wrap(apperr.KindConfig, err, "Failed to encode config: %v", err)
 	}
