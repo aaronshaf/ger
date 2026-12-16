@@ -58,7 +58,7 @@ func ReadWithOptions(warn io.Writer, opts ReadOptions) (*Config, error) {
 		}
 		if fc != nil {
 			if fc.migrated {
-				if err := fc.Config.Validate(); err != nil {
+				if err := fc.Validate(); err != nil {
 					return nil, err
 				}
 				if writeErr := Write(&fc.Config); writeErr != nil && warn != nil {

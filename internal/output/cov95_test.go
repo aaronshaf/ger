@@ -46,7 +46,8 @@ func TestCov95CommentSortAndThreading(t *testing.T) {
 	idxUpd2 := strings.Index(out, "upd2")
 	idxAAA := strings.Index(out, "id-tie-a")
 	idxZZZ := strings.Index(out, "id:zzz")
-	if idxA < 0 || idxB < 0 || !(idxA < idxAAA && idxAAA < idxZZZ && idxZZZ < idxUpd2 && idxUpd2 < idxPS2 && idxPS2 < idxLine2 && idxLine2 < idxB) {
+	ordered := idxA < idxAAA && idxAAA < idxZZZ && idxZZZ < idxUpd2 && idxUpd2 < idxPS2 && idxPS2 < idxLine2 && idxLine2 < idxB
+	if idxA < 0 || idxB < 0 || !ordered {
 		t.Errorf("unexpected root sort order within paths:\n%s", out)
 	}
 

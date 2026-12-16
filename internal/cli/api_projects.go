@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"sort"
 	"strings"
 
@@ -932,7 +931,7 @@ func newProjectsBranchesCatCmd(env *Env) *cobra.Command {
 					env.printf("  <content>%s</content>\n", output.CDATA(string(content)))
 				})
 			default:
-				_, _ = io.WriteString(env.Stdout, string(content))
+				_, _ = env.Stdout.Write(content)
 			}
 			return nil
 		},
@@ -1289,7 +1288,7 @@ func newProjectsCommitsCatCmd(env *Env) *cobra.Command {
 					env.printf("  <content>%s</content>\n", output.CDATA(string(content)))
 				})
 			default:
-				_, _ = io.WriteString(env.Stdout, string(content))
+				_, _ = env.Stdout.Write(content)
 			}
 			return nil
 		},

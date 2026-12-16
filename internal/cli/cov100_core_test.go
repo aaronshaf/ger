@@ -77,7 +77,7 @@ func cov100ProxyFailGetChangeOnly(t *testing.T, inner *fakegerrit.Server) *httpt
 				return
 			}
 		}
-		inner.Server.Config.Handler.ServeHTTP(w, r)
+		inner.Config.Handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(ts.Close)
 	return ts
@@ -180,7 +180,7 @@ func TestCov100StateAndVotePaths(t *testing.T) {
 			<-r.Context().Done()
 			return
 		}
-		srv2b.Server.Config.Handler.ServeHTTP(w, r)
+		srv2b.Config.Handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(tsBlock.Close)
 	cov100PointConfigAt(t, tsBlock.URL)

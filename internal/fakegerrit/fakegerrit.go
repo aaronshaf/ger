@@ -20,7 +20,7 @@ import (
 
 const (
 	Username = "alice"
-	Password = "test-http-password"
+	Password = "test-http-password" //nolint:gosec // test fixture credential for in-memory fake Gerrit server
 )
 
 // PostedReview records a POST /a/changes/{id}/revisions/{rev}/review request.

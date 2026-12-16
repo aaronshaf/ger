@@ -320,8 +320,8 @@ func TestJSONErrorHelpers(t *testing.T) {
 	if strings.Contains(SanitizeXML("a\x00b\x1f"), "\x00") {
 		t.Error("control char")
 	}
-	if strings.Contains(SanitizeXML("]]>"), "]]>") {
-		// SanitizeXML doesn't split CDATA; CDATA() does
+	if !strings.Contains(SanitizeXML("]]>"), "]]>") {
+		t.Error("SanitizeXML should not split CDATA; CDATA() handles splitting")
 	}
 	cdata := CDATA("end ]]> here")
 	if strings.Contains(cdata, "]]>") && !strings.Contains(cdata, "]]]]>") {

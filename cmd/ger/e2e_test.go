@@ -126,7 +126,7 @@ func TestCompiledBinaryE2E(t *testing.T) {
 	}
 	srv.FileContents["big/file.txt"] = strings.Repeat("0123456789abcdef\n", 16*1024) // ~272KB (> OS pipe buffer)
 
-	front := httptest.NewServer(srv.Server.Config.Handler)
+	front := httptest.NewServer(srv.Config.Handler)
 	defer front.Close()
 
 	home := t.TempDir()

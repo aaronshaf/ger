@@ -24,8 +24,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 func intPtr(i int) *int { return &i }
 
 func labelWithScore(score int) *gerrit.LabelInfo {
@@ -569,12 +567,6 @@ func (f *failAfterWriter) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
-
-type pipeErr struct{}
-
-func (pipeErr) Error() string   { return "write: broken pipe" }
-func (pipeErr) Timeout() bool   { return true }
-func (pipeErr) Temporary() bool { return true }
 
 func TestCovExecuteStreamsAndIO(t *testing.T) {
 	setupTestServer(t)

@@ -97,9 +97,10 @@ func ConvertToUnifiedDiff(diff *FileDiffContent, filePath string) string {
 	} else {
 		oldName := "a/" + filePath
 		newName := "b/" + filePath
-		if diff.ChangeType == "ADDED" {
+		switch diff.ChangeType {
+		case "ADDED":
 			oldName = "/dev/null"
-		} else if diff.ChangeType == "DELETED" {
+		case "DELETED":
 			newName = "/dev/null"
 		}
 		lines = append(lines, fmt.Sprintf("diff --git a/%s b/%s", filePath, filePath))

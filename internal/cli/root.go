@@ -215,7 +215,7 @@ func normalizeVoteArgs(args []string) []string {
 		subIdx = i
 		break
 	}
-	if subIdx == -1 || (args[subIdx] != "vote" && args[subIdx] != "review") {
+	if subIdx < 0 || subIdx >= len(args) || (args[subIdx] != "vote" && args[subIdx] != "review") {
 		return args
 	}
 
