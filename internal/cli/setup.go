@@ -49,6 +49,9 @@ func runSetup(ctx context.Context, env *Env) error {
 func runSetupWithOptions(ctx context.Context, env *Env, profileName string, setDefault bool) error {
 	s := env.outStyle()
 	profileName = strings.TrimSpace(profileName)
+	if setDefault && profileName == "" {
+		return apperr.New(apperr.KindUsage, "--default requires --profile <name>")
+	}
 	var existing *config.Config
 	if profileName != "" {
 		if err := config.ValidateProfileName(profileName); err != nil {

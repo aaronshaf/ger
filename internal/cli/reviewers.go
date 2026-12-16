@@ -520,6 +520,9 @@ func newRemoveReviewerCmd(env *Env) *cobra.Command {
 					}
 				}
 			}
+			if !allOK {
+				return apperr.ExitWith(apperr.ExitError, "Failed to remove one or more reviewers", true)
+			}
 			return nil
 		},
 	}

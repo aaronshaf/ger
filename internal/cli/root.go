@@ -200,9 +200,14 @@ func normalizeVoteArgs(args []string) []string {
 	}
 	// Only apply when the subcommand is "vote" or "review".
 	subIdx := -1
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
 			break
+		}
+		if a == "--profile" {
+			i++
+			continue
 		}
 		if strings.HasPrefix(a, "-") {
 			continue

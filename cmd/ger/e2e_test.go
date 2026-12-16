@@ -53,7 +53,7 @@ func isolatedEnv(home, cfgDir, host, user, pass string) []string {
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "HOME", "GER_CONFIG_DIR", "GERRIT_HOST", "GERRIT_USERNAME", "GERRIT_PASSWORD", "NO_COLOR":
+		case "HOME", "GER_CONFIG_DIR", "GER_PROFILE", "GERRIT_HOST", "GERRIT_USERNAME", "GERRIT_PASSWORD", "NO_COLOR":
 			continue
 		default:
 			env = append(env, kv)
@@ -62,6 +62,7 @@ func isolatedEnv(home, cfgDir, host, user, pass string) []string {
 	env = append(env,
 		"HOME="+home,
 		"GER_CONFIG_DIR="+cfgDir,
+		"GER_PROFILE=",
 		"GERRIT_HOST="+host,
 		"GERRIT_USERNAME="+user,
 		"GERRIT_PASSWORD="+pass,

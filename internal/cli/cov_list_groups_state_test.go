@@ -457,10 +457,14 @@ func TestCovRemoveReviewerPartialFailure(t *testing.T) {
 	srv, _ := setupTestServer(t)
 	srv.StatusHooks["/reviewers/missing/delete"] = http.StatusNotFound
 	rm := runCLI(t, "", "", "remove-reviewer", "bob", "missing", "-c", "12345")
-	rm.wantCode(t, 0)
+	rm.wantCode(t, apperr.ExitError)
 	rm.wantErr(t, "Failed to remove missing")
-	runCLI(t, "", "", "remove-reviewer", "bob", "missing", "-c", "12345", "--json").wantOut(t, `"partial_failure"`)
-	runCLI(t, "", "", "remove-reviewer", "bob", "missing", "-c", "12345", "--xml").wantOut(t, "partial_failure")
+	rmJSON := runCLI(t, "", "", "remove-reviewer", "bob", "missing", "-c", "12345", "--json")
+	rmJSON.wantCode(t, apperr.ExitError)
+	rmJSON.wantOut(t, `"partial_failure"`)
+	rmXML := runCLI(t, "", "", "remove-reviewer", "bob", "missing", "-c", "12345", "--xml")
+	rmXML.wantCode(t, apperr.ExitError)
+	rmXML.wantOut(t, "partial_failure")
 }
 
 func writeTestConfig(t *testing.T, home, host string) {

@@ -67,6 +67,9 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBuffer)
 
+	scanCtx, cancelScan := context.WithCancel(ctx)
+	defer cancelScan()
+
 	lines := make(chan string)
 	scanErr := make(chan error, 1)
 	go func() {
@@ -74,8 +77,8 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		for scanner.Scan() {
 			select {
 			case lines <- scanner.Text():
-			case <-ctx.Done():
-				scanErr <- ctx.Err()
+			case <-scanCtx.Done():
+				scanErr <- scanCtx.Err()
 				return
 			}
 		}
@@ -220,6 +223,10 @@ func errorResponse(id json.RawMessage, code int, msg string) *rpcResponse {
 func (s *Server) handleLine(ctx context.Context, line string) *rpcResponse {
 	var req rpcRequest
 	if err := json.Unmarshal([]byte(line), &req); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			return errorResponse(json.RawMessage("null"), codeInvalidRequest, "Invalid Request: "+err.Error())
+		}
 		return errorResponse(json.RawMessage("null"), codeParseError, "Parse error: "+err.Error())
 	}
 	if req.JSONRPC != jsonrpcVersion || strings.TrimSpace(req.Method) == "" {
@@ -231,6 +238,9 @@ func (s *Server) handleLine(ctx context.Context, line string) *rpcResponse {
 	}
 	if len(req.ID) == 0 {
 		return nil
+	}
+	if strings.TrimSpace(string(req.ID)) == "null" {
+		return errorResponse(json.RawMessage("null"), codeInvalidRequest, "Invalid Request: request id must not be null")
 	}
 
 	switch req.Method {
@@ -361,11 +371,15 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func withChangeID(base []string, changeID string) []string {
+func appendOptionalChangeID(args []string, changeID string) []string {
 	if cid := strings.TrimSpace(changeID); cid != "" {
-		return append(base, cid)
+		return append(args, "--", cid)
 	}
-	return base
+	return args
+}
+
+func appendPositional(args []string, pos ...string) []string {
+	return append(append(args, "--"), pos...)
 }
 
 func withCommonProps(props map[string]schemaProp) map[string]schemaProp {
@@ -396,14 +410,15 @@ func buildShow(a showArgs) ([]string, string, error) {
 	if a.Patchset < 0 {
 		return nil, "", errors.New("patchset must be positive")
 	}
-	args := withChangeID([]string{"show"}, a.ChangeID)
+	args := []string{"show"}
 	if a.NoDiff {
 		args = append(args, "--no-diff")
 	}
 	if a.Patchset > 0 {
 		args = append(args, "--patchset", strconv.Itoa(a.Patchset))
 	}
-	return append(args, "--json"), "", nil
+	args = append(args, "--json")
+	return appendOptionalChangeID(args, a.ChangeID), "", nil
 }
 
 type diffArgs struct {
@@ -418,7 +433,7 @@ func buildDiff(a diffArgs) ([]string, string, error) {
 	if a.Base < 0 || a.Patchset < 0 {
 		return nil, "", errors.New("base and patchset must be positive")
 	}
-	args := withChangeID([]string{"diff"}, a.ChangeID)
+	args := []string{"diff"}
 	if f := strings.TrimSpace(a.File); f != "" {
 		args = append(args, "--file", f)
 	}
@@ -431,7 +446,8 @@ func buildDiff(a diffArgs) ([]string, string, error) {
 	if a.FilesOnly {
 		args = append(args, "--files-only")
 	}
-	return append(args, "--json"), "", nil
+	args = append(args, "--json")
+	return appendOptionalChangeID(args, a.ChangeID), "", nil
 }
 
 type catArgs struct {
@@ -449,15 +465,18 @@ func buildCat(a catArgs) ([]string, string, error) {
 	if a.Patchset < 0 || a.Parent < 0 {
 		return nil, "", errors.New("patchset and parent must be positive")
 	}
-	args := withChangeID([]string{"cat"}, a.ChangeID)
-	args = append(args, f)
+	args := []string{"cat"}
 	if a.Patchset > 0 {
 		args = append(args, "--patchset", strconv.Itoa(a.Patchset))
 	}
 	if a.Parent > 0 {
 		args = append(args, "--parent", strconv.Itoa(a.Parent))
 	}
-	return append(args, "--json"), "", nil
+	args = append(args, "--json")
+	if cid := strings.TrimSpace(a.ChangeID); cid != "" {
+		return appendPositional(args, cid, f), "", nil
+	}
+	return appendPositional(args, f), "", nil
 }
 
 type commentsArgs struct {
@@ -473,7 +492,7 @@ func buildComments(a commentsArgs) ([]string, string, error) {
 	if a.Patchset < 0 {
 		return nil, "", errors.New("patchset must be positive")
 	}
-	args := withChangeID([]string{"comments"}, a.ChangeID)
+	args := []string{"comments"}
 	if a.Unresolved {
 		args = append(args, "--unresolved")
 	}
@@ -489,7 +508,8 @@ func buildComments(a commentsArgs) ([]string, string, error) {
 	if a.Patchset > 0 {
 		args = append(args, "--patchset", strconv.Itoa(a.Patchset))
 	}
-	return append(args, "--json"), "", nil
+	args = append(args, "--json")
+	return appendOptionalChangeID(args, a.ChangeID), "", nil
 }
 
 type searchArgs struct {
@@ -505,11 +525,12 @@ func buildSearch(a searchArgs) ([]string, string, error) {
 	if a.Limit < 0 {
 		return nil, "", errors.New("limit must be positive")
 	}
-	args := []string{"search", q}
+	args := []string{"search"}
 	if a.Limit > 0 {
 		args = append(args, "--limit", strconv.Itoa(a.Limit))
 	}
-	return append(args, "--json"), "", nil
+	args = append(args, "--json")
+	return appendPositional(args, q), "", nil
 }
 
 type filesArgs struct {
@@ -529,23 +550,25 @@ func buildFiles(a filesArgs) ([]string, string, error) {
 	}
 	switch mode {
 	case "files":
-		args := withChangeID([]string{"files"}, a.ChangeID)
+		args := []string{"files"}
 		if a.Patchset > 0 {
 			args = append(args, "--patchset", strconv.Itoa(a.Patchset))
 		}
 		if a.Base > 0 {
 			args = append(args, "--base", strconv.Itoa(a.Base))
 		}
-		return append(args, "--json"), "", nil
+		args = append(args, "--json")
+		return appendOptionalChangeID(args, a.ChangeID), "", nil
 	case "revisions":
-		args := withChangeID([]string{"revisions"}, a.ChangeID)
-		return append(args, "--json"), "", nil
+		args := []string{"revisions", "--json"}
+		return appendOptionalChangeID(args, a.ChangeID), "", nil
 	case "related":
-		args := withChangeID([]string{"related"}, a.ChangeID)
+		args := []string{"related"}
 		if a.Patchset > 0 {
 			args = append(args, "--patchset", strconv.Itoa(a.Patchset))
 		}
-		return append(args, "--json"), "", nil
+		args = append(args, "--json")
+		return appendOptionalChangeID(args, a.ChangeID), "", nil
 	default:
 		return nil, "", fmt.Errorf("invalid mode %q: must be files, revisions, or related", a.Mode)
 	}
@@ -577,7 +600,7 @@ func buildReview(a reviewArgs) ([]string, string, error) {
 			return nil, "", fmt.Errorf("invalid drafts mode %q: must be keep, publish, publish-all, or delete", a.Drafts)
 		}
 	}
-	args := withChangeID([]string{"review"}, a.ChangeID)
+	args := []string{"review"}
 	if a.Message != "" {
 		args = append(args, "-m", a.Message)
 	}
@@ -614,7 +637,8 @@ func buildReview(a reviewArgs) ([]string, string, error) {
 	if a.OmitDuplicates {
 		args = append(args, "--omit-duplicates")
 	}
-	return append(args, "--json"), stdin, nil
+	args = append(args, "--json")
+	return appendOptionalChangeID(args, a.ChangeID), stdin, nil
 }
 
 type draftsArgs struct {
@@ -640,8 +664,7 @@ func buildDrafts(a draftsArgs) ([]string, string, error) {
 	}
 	switch action {
 	case "list":
-		args := withChangeID([]string{"drafts"}, a.ChangeID)
-		return append(args, "--json"), "", nil
+		return appendOptionalChangeID([]string{"drafts", "--json"}, a.ChangeID), "", nil
 	case "add":
 		if strings.TrimSpace(a.ReplyTo) == "" && strings.TrimSpace(a.File) == "" {
 			return nil, "", errors.New("file is required unless reply_to is set")
@@ -649,7 +672,7 @@ func buildDrafts(a draftsArgs) ([]string, string, error) {
 		if strings.TrimSpace(a.Message) == "" {
 			return nil, "", errors.New("message is required for drafts add")
 		}
-		args := withChangeID([]string{"drafts", "add"}, a.ChangeID)
+		args := []string{"drafts", "add"}
 		if f := strings.TrimSpace(a.File); f != "" {
 			args = append(args, "--file", f)
 		}
@@ -666,29 +689,32 @@ func buildDrafts(a draftsArgs) ([]string, string, error) {
 		if a.Patchset > 0 {
 			args = append(args, "--patchset", strconv.Itoa(a.Patchset))
 		}
-		return append(args, "--json"), "", nil
+		args = append(args, "--json")
+		return appendOptionalChangeID(args, a.ChangeID), "", nil
 	case "delete":
 		did := strings.TrimSpace(a.DraftID)
 		if did == "" {
 			return nil, "", errors.New("draft_id is required for drafts delete")
 		}
-		args := []string{"drafts", "delete", did}
+		args := []string{"drafts", "delete"}
 		if cid := strings.TrimSpace(a.ChangeID); cid != "" {
 			args = append(args, "-c", cid)
 		}
 		if a.Patchset > 0 {
 			args = append(args, "--patchset", strconv.Itoa(a.Patchset))
 		}
-		return append(args, "--json"), "", nil
+		args = append(args, "--json")
+		return appendPositional(args, did), "", nil
 	case "publish":
-		args := withChangeID([]string{"drafts", "publish"}, a.ChangeID)
+		args := []string{"drafts", "publish"}
 		if a.Message != "" {
 			args = append(args, "-m", a.Message)
 		}
 		if a.Notify != "" {
 			args = append(args, "--notify", a.Notify)
 		}
-		return append(args, "--json"), "", nil
+		args = append(args, "--json")
+		return appendOptionalChangeID(args, a.ChangeID), "", nil
 	default:
 		return nil, "", fmt.Errorf("invalid action %q: must be list, add, delete, or publish", a.Action)
 	}
@@ -719,22 +745,24 @@ func buildChangeAction(a changeActionArgs) ([]string, string, error) {
 
 	switch action {
 	case "submit":
-		args = withChangeID([]string{"submit"}, cid)
+		return appendOptionalChangeID([]string{"submit", "--json"}, cid), "", nil
 	case "abandon", "restore":
-		args = withChangeID([]string{action}, cid)
+		args = []string{action}
 		if a.Message != "" {
 			args = append(args, "-m", a.Message)
 		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "rebase":
-		args = withChangeID([]string{"rebase"}, cid)
+		args = []string{"rebase"}
 		if a.Base != "" {
 			args = append(args, "--base", a.Base)
 		}
 		if a.AllowConflicts {
 			args = append(args, "--allow-conflicts")
 		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "revert":
-		args = withChangeID([]string{"revert"}, cid)
+		args = []string{"revert"}
 		if a.Message != "" {
 			args = append(args, "-m", a.Message)
 		}
@@ -744,24 +772,24 @@ func buildChangeAction(a changeActionArgs) ([]string, string, error) {
 		if a.Notify != "" {
 			args = append(args, "--notify", a.Notify)
 		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "move":
 		if strings.TrimSpace(a.Branch) == "" {
 			return nil, "", errors.New("branch is required for move")
 		}
-		args = withChangeID([]string{"move"}, cid)
-		args = append(args, "--branch", a.Branch)
+		args = []string{"move", "--branch", a.Branch}
 		if a.Message != "" {
 			args = append(args, "-m", a.Message)
 		}
 		if a.KeepVotes {
 			args = append(args, "--keep-votes")
 		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "cherry-pick":
 		if strings.TrimSpace(a.Branch) == "" {
 			return nil, "", errors.New("branch is required for cherry-pick")
 		}
-		args = withChangeID([]string{"cherry-pick"}, cid)
-		args = append(args, "--branch", a.Branch)
+		args = []string{"cherry-pick", "--branch", a.Branch}
 		if a.Message != "" {
 			args = append(args, "-m", a.Message)
 		}
@@ -774,31 +802,32 @@ func buildChangeAction(a changeActionArgs) ([]string, string, error) {
 		if a.Notify != "" {
 			args = append(args, "--notify", a.Notify)
 		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "topic":
 		args = []string{"topic"}
 		if a.Topic != "" {
-			args = append(args, cid, a.Topic)
-		} else {
-			args = withChangeID(args, cid)
-			if a.Delete {
-				args = append(args, "--delete")
-			}
+			return appendPositional(append(args, "--json"), cid, a.Topic), "", nil
 		}
+		if a.Delete {
+			args = append(args, "--delete")
+		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "hashtags":
-		args = withChangeID([]string{"hashtags"}, cid)
+		args = []string{"hashtags"}
 		for _, h := range a.Add {
 			args = append(args, "--add", h)
 		}
 		for _, h := range a.Remove {
 			args = append(args, "--remove", h)
 		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "attention":
 		if u := strings.TrimSpace(a.User); u != "" {
 			sub := "add"
 			if a.Delete {
 				sub = "remove"
 			}
-			args = []string{"attention", sub, u}
+			args = []string{"attention", sub}
 			if cid != "" {
 				args = append(args, "-c", cid)
 			}
@@ -808,22 +837,23 @@ func buildChangeAction(a changeActionArgs) ([]string, string, error) {
 			if a.Notify != "" {
 				args = append(args, "--notify", a.Notify)
 			}
-		} else {
-			args = withChangeID([]string{"attention"}, cid)
+			return appendPositional(append(args, "--json"), u), "", nil
 		}
+		return appendOptionalChangeID([]string{"attention", "--json"}, cid), "", nil
 	case "private":
-		args = withChangeID([]string{"private"}, cid)
+		args = []string{"private"}
 		if a.Delete {
 			args = append(args, "--remove")
 		}
 		if a.Message != "" {
 			args = append(args, "-m", a.Message)
 		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
 	case "add-reviewer", "remove-reviewer":
 		if len(a.Reviewers) == 0 {
 			return nil, "", errors.New("reviewers is required")
 		}
-		args = append([]string{action}, a.Reviewers...)
+		args = []string{action}
 		if cid != "" {
 			args = append(args, "-c", cid)
 		}
@@ -833,10 +863,10 @@ func buildChangeAction(a changeActionArgs) ([]string, string, error) {
 		if a.Notify != "" {
 			args = append(args, "--notify", a.Notify)
 		}
+		return appendPositional(append(args, "--json"), a.Reviewers...), "", nil
 	default:
 		return nil, "", fmt.Errorf("invalid action %q", a.Action)
 	}
-	return append(args, "--json"), "", nil
 }
 
 type apiArgs struct {
@@ -857,12 +887,15 @@ func buildAPI(a apiArgs) ([]string, string, error) {
 	if method == "" {
 		method = "GET"
 	}
-	args := []string{"api", method, path}
+	args := []string{"api"}
 	for _, k := range sortedKeys(a.Query) {
 		args = append(args, "-q", k+"="+a.Query[k])
 	}
+	var stdin string
 	if a.Body != "" {
-		args = append(args, "-d", a.Body)
+		// Pass body via stdin (`@-`) so a body starting with `@` can never read local files.
+		args = append(args, "-d", "@-")
+		stdin = a.Body
 	}
 	if a.ContentType != "" {
 		args = append(args, "--content-type", a.ContentType)
@@ -870,7 +903,8 @@ func buildAPI(a apiArgs) ([]string, string, error) {
 	if a.Anonymous {
 		args = append(args, "--anonymous")
 	}
-	return append(args, "--json"), "", nil
+	args = append(args, "--json")
+	return appendPositional(args, method, path), stdin, nil
 }
 
 func registeredTools() []toolDef {
@@ -1023,7 +1057,7 @@ func registeredTools() []toolDef {
 						"notify":     {Type: "string", Description: "Notification level (for publish)", Enum: []string{"none", "owner", "owner_reviewers", "all"}},
 					}),
 				},
-				Annotations: writeNonDestructiveAnnotations("Manage Draft Comments"),
+				Annotations: destructiveAnnotations("Manage Draft Comments"),
 			},
 			build: wrapHandler(buildDrafts),
 		},

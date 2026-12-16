@@ -56,6 +56,8 @@ func TestServeInitializePingNotificationsAndErrors(t *testing.T) {
 		`{not-json`,
 		`{"jsonrpc":"1.0","id":7,"method":"ping"}`,
 		`{"jsonrpc":"2.0","method":""}`,
+		`[]`,
+		`{"jsonrpc":"2.0","id":null,"method":"ping"}`,
 	}, "\n") + "\n"
 
 	var out strings.Builder
@@ -64,8 +66,8 @@ func TestServeInitializePingNotificationsAndErrors(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	if len(lines) != 10 {
-		t.Fatalf("expected 10 responses (notifications & blanks omitted), got %d:\n%s", len(lines), out.String())
+	if len(lines) != 12 {
+		t.Fatalf("expected 12 responses (notifications & blanks omitted), got %d:\n%s", len(lines), out.String())
 	}
 
 	// 1: initialize 2024-11-05
@@ -140,6 +142,18 @@ func TestServeInitializePingNotificationsAndErrors(t *testing.T) {
 	if string(r9.ID) != "null" || r9.Error == nil || r9.Error.Code != codeInvalidRequest {
 		t.Fatalf("expected -32600 with id null, got %+v", r9)
 	}
+
+	// 11: valid JSON non-object array -> -32600 Invalid Request
+	r10 := decodeRPCResponse(t, lines[10])
+	if string(r10.ID) != "null" || r10.Error == nil || r10.Error.Code != codeInvalidRequest {
+		t.Fatalf("expected -32600 for non-object JSON, got %+v", r10)
+	}
+
+	// 12: explicit null request ID -> -32600 Invalid Request
+	r11 := decodeRPCResponse(t, lines[11])
+	if string(r11.ID) != "null" || r11.Error == nil || r11.Error.Code != codeInvalidRequest {
+		t.Fatalf("expected -32600 for null id, got %+v", r11)
+	}
 }
 
 func TestToolsList(t *testing.T) {
@@ -163,7 +177,7 @@ func TestToolsList(t *testing.T) {
 		"gerrit_search":        {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
 		"gerrit_files":         {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
 		"gerrit_review":        {ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false, OpenWorldHint: true},
-		"gerrit_drafts":        {ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false, OpenWorldHint: true},
+		"gerrit_drafts":        {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 		"gerrit_change_action": {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 		"gerrit_api":           {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 	}
@@ -217,7 +231,7 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:        "gerrit_show all flags",
 			tool:        "gerrit_show",
 			args:        `{"change_id":"12345","no_diff":true,"patchset":3,"profile":"work","work_dir":"/repo"}`,
-			wantArgs:    []string{"show", "12345", "--no-diff", "--patchset", "3", "--json"},
+			wantArgs:    []string{"show", "--no-diff", "--patchset", "3", "--json", "--", "12345"},
 			wantWorkDir: "/repo",
 			wantProfile: "work",
 		},
@@ -232,7 +246,7 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_diff all flags",
 			tool:     "gerrit_diff",
 			args:     `{"change_id":"100","file":"a.go","base":1,"patchset":2,"files_only":true}`,
-			wantArgs: []string{"diff", "100", "--file", "a.go", "--base", "1", "--patchset", "2", "--files-only", "--json"},
+			wantArgs: []string{"diff", "--file", "a.go", "--base", "1", "--patchset", "2", "--files-only", "--json", "--", "100"},
 		},
 		{
 			name:        "gerrit_diff negative base",
@@ -245,13 +259,13 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_cat file only",
 			tool:     "gerrit_cat",
 			args:     `{"file":"main.go"}`,
-			wantArgs: []string{"cat", "main.go", "--json"},
+			wantArgs: []string{"cat", "--json", "--", "main.go"},
 		},
 		{
 			name:     "gerrit_cat all flags",
 			tool:     "gerrit_cat",
 			args:     `{"change_id":"42","file":"main.go","patchset":2,"parent":1}`,
-			wantArgs: []string{"cat", "42", "main.go", "--patchset", "2", "--parent", "1", "--json"},
+			wantArgs: []string{"cat", "--patchset", "2", "--parent", "1", "--json", "--", "42", "main.go"},
 		},
 		{
 			name:        "gerrit_cat missing file",
@@ -270,7 +284,7 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_comments all flags",
 			tool:     "gerrit_comments",
 			args:     `{"change_id":"77","unresolved":true,"ported":true,"robot":true,"current":true,"patchset":4}`,
-			wantArgs: []string{"comments", "77", "--unresolved", "--ported", "--robot", "--current", "--patchset", "4", "--json"},
+			wantArgs: []string{"comments", "--unresolved", "--ported", "--robot", "--current", "--patchset", "4", "--json", "--", "77"},
 		},
 		{
 			name:        "gerrit_comments negative patchset",
@@ -280,10 +294,10 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 		},
 		// gerrit_search
 		{
-			name:     "gerrit_search query limit detailed",
+			name:     "gerrit_search negation query and limit",
 			tool:     "gerrit_search",
-			args:     `{"query":"is:open","limit":10,"detailed":true}`,
-			wantArgs: []string{"search", "is:open", "--limit", "10", "--json"},
+			args:     `{"query":"-is:wip owner:self","limit":10}`,
+			wantArgs: []string{"search", "--limit", "10", "--json", "--", "-is:wip owner:self"},
 		},
 		{
 			name:        "gerrit_search missing query",
@@ -302,19 +316,19 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_files default mode",
 			tool:     "gerrit_files",
 			args:     `{"change_id":"55","patchset":2,"base":1}`,
-			wantArgs: []string{"files", "55", "--patchset", "2", "--base", "1", "--json"},
+			wantArgs: []string{"files", "--patchset", "2", "--base", "1", "--json", "--", "55"},
 		},
 		{
 			name:     "gerrit_files revisions mode",
 			tool:     "gerrit_files",
 			args:     `{"change_id":"55","mode":"revisions"}`,
-			wantArgs: []string{"revisions", "55", "--json"},
+			wantArgs: []string{"revisions", "--json", "--", "55"},
 		},
 		{
 			name:     "gerrit_files related mode",
 			tool:     "gerrit_files",
 			args:     `{"change_id":"55","patchset":3,"mode":"related"}`,
-			wantArgs: []string{"related", "55", "--patchset", "3", "--json"},
+			wantArgs: []string{"related", "--patchset", "3", "--json", "--", "55"},
 		},
 		{
 			name:        "gerrit_files invalid mode",
@@ -333,7 +347,7 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:      "gerrit_review full options with zero vote and sorted labels",
 			tool:      "gerrit_review",
 			args:      `{"change_id":"88","message":"LGTM","code_review":0,"verified":-1,"labels":{"Z-Label":1,"A-Label":2},"comments":[{"file":"a.go","line":10,"message":"nit"}],"drafts":"publish-all","ready":true,"notify":"none","tag":"ci","omit_duplicates":true}`,
-			wantArgs:  []string{"review", "88", "-m", "LGTM", "--code-review", "0", "--verified", "-1", "--label", "A-Label=2", "--label", "Z-Label=1", "--batch", "--drafts", "publish-all", "--ready", "--notify", "none", "--tag", "ci", "--omit-duplicates", "--json"},
+			wantArgs:  []string{"review", "-m", "LGTM", "--code-review", "0", "--verified", "-1", "--label", "A-Label=2", "--label", "Z-Label=1", "--batch", "--drafts", "publish-all", "--ready", "--notify", "none", "--tag", "ci", "--omit-duplicates", "--json", "--", "88"},
 			wantStdin: `[{"file":"a.go","line":10,"message":"nit"}]`,
 		},
 		{
@@ -359,13 +373,13 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_drafts list default",
 			tool:     "gerrit_drafts",
 			args:     `{"change_id":"99"}`,
-			wantArgs: []string{"drafts", "99", "--json"},
+			wantArgs: []string{"drafts", "--json", "--", "99"},
 		},
 		{
 			name:     "gerrit_drafts add file unresolved false",
 			tool:     "gerrit_drafts",
 			args:     `{"action":"add","change_id":"99","file":"a.go","line":5,"message":"fix","unresolved":false,"patchset":2}`,
-			wantArgs: []string{"drafts", "add", "99", "--file", "a.go", "--line", "5", "-m", "fix", "--unresolved=false", "--patchset", "2", "--json"},
+			wantArgs: []string{"drafts", "add", "--file", "a.go", "--line", "5", "-m", "fix", "--unresolved=false", "--patchset", "2", "--json", "--", "99"},
 		},
 		{
 			name:     "gerrit_drafts add reply_to",
@@ -389,7 +403,7 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_drafts delete",
 			tool:     "gerrit_drafts",
 			args:     `{"action":"delete","draft_id":"d1","change_id":"99","patchset":1}`,
-			wantArgs: []string{"drafts", "delete", "d1", "-c", "99", "--patchset", "1", "--json"},
+			wantArgs: []string{"drafts", "delete", "-c", "99", "--patchset", "1", "--json", "--", "d1"},
 		},
 		{
 			name:        "gerrit_drafts delete missing draft_id",
@@ -401,7 +415,7 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_drafts publish",
 			tool:     "gerrit_drafts",
 			args:     `{"action":"publish","change_id":"99","message":"all done","notify":"owner"}`,
-			wantArgs: []string{"drafts", "publish", "99", "-m", "all done", "--notify", "owner", "--json"},
+			wantArgs: []string{"drafts", "publish", "-m", "all done", "--notify", "owner", "--json", "--", "99"},
 		},
 		{
 			name:        "gerrit_drafts negative line",
@@ -420,37 +434,37 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "action submit",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"submit","change_id":"12"}`,
-			wantArgs: []string{"submit", "12", "--json"},
+			wantArgs: []string{"submit", "--json", "--", "12"},
 		},
 		{
 			name:     "action abandon",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"abandon","change_id":"12","message":"superseded"}`,
-			wantArgs: []string{"abandon", "12", "-m", "superseded", "--json"},
+			wantArgs: []string{"abandon", "-m", "superseded", "--json", "--", "12"},
 		},
 		{
 			name:     "action restore",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"restore","change_id":"12","message":"reopen"}`,
-			wantArgs: []string{"restore", "12", "-m", "reopen", "--json"},
+			wantArgs: []string{"restore", "-m", "reopen", "--json", "--", "12"},
 		},
 		{
 			name:     "action rebase",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"rebase","change_id":"12","base":"abc","allow_conflicts":true}`,
-			wantArgs: []string{"rebase", "12", "--base", "abc", "--allow-conflicts", "--json"},
+			wantArgs: []string{"rebase", "--base", "abc", "--allow-conflicts", "--json", "--", "12"},
 		},
 		{
 			name:     "action revert",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"revert","change_id":"12","message":"oops","topic":"rev-topic","notify":"all"}`,
-			wantArgs: []string{"revert", "12", "-m", "oops", "--topic", "rev-topic", "--notify", "all", "--json"},
+			wantArgs: []string{"revert", "-m", "oops", "--topic", "rev-topic", "--notify", "all", "--json", "--", "12"},
 		},
 		{
 			name:     "action move",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"move","change_id":"12","branch":"release","message":"moving","keep_votes":true}`,
-			wantArgs: []string{"move", "12", "--branch", "release", "-m", "moving", "--keep-votes", "--json"},
+			wantArgs: []string{"move", "--branch", "release", "-m", "moving", "--keep-votes", "--json", "--", "12"},
 		},
 		{
 			name:        "action move missing branch",
@@ -462,7 +476,7 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "action cherry-pick",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"cherry-pick","change_id":"12","branch":"stable","message":"cp","base":"def","allow_conflicts":true,"notify":"none"}`,
-			wantArgs: []string{"cherry-pick", "12", "--branch", "stable", "-m", "cp", "--base", "def", "--allow-conflicts", "--notify", "none", "--json"},
+			wantArgs: []string{"cherry-pick", "--branch", "stable", "-m", "cp", "--base", "def", "--allow-conflicts", "--notify", "none", "--json", "--", "12"},
 		},
 		{
 			name:        "action cherry-pick missing branch",
@@ -474,55 +488,55 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "action topic set",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"topic","change_id":"12","topic":"my-topic"}`,
-			wantArgs: []string{"topic", "12", "my-topic", "--json"},
+			wantArgs: []string{"topic", "--json", "--", "12", "my-topic"},
 		},
 		{
 			name:     "action topic delete",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"topic","change_id":"12","delete":true}`,
-			wantArgs: []string{"topic", "12", "--delete", "--json"},
+			wantArgs: []string{"topic", "--delete", "--json", "--", "12"},
 		},
 		{
 			name:     "action hashtags",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"hashtags","change_id":"12","add":["bug","p1"],"remove":["wip"]}`,
-			wantArgs: []string{"hashtags", "12", "--add", "bug", "--add", "p1", "--remove", "wip", "--json"},
+			wantArgs: []string{"hashtags", "--add", "bug", "--add", "p1", "--remove", "wip", "--json", "--", "12"},
 		},
 		{
 			name:     "action attention list",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"attention","change_id":"12"}`,
-			wantArgs: []string{"attention", "12", "--json"},
+			wantArgs: []string{"attention", "--json", "--", "12"},
 		},
 		{
 			name:     "action attention add",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"attention","change_id":"12","user":"alice","message":"please review","notify":"owner"}`,
-			wantArgs: []string{"attention", "add", "alice", "-c", "12", "-m", "please review", "--notify", "owner", "--json"},
+			wantArgs: []string{"attention", "add", "-c", "12", "-m", "please review", "--notify", "owner", "--json", "--", "alice"},
 		},
 		{
 			name:     "action attention remove",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"attention","user":"alice","delete":true}`,
-			wantArgs: []string{"attention", "remove", "alice", "--json"},
+			wantArgs: []string{"attention", "remove", "--json", "--", "alice"},
 		},
 		{
 			name:     "action private unset",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"private","change_id":"12","delete":true,"message":"ready"}`,
-			wantArgs: []string{"private", "12", "--remove", "-m", "ready", "--json"},
+			wantArgs: []string{"private", "--remove", "-m", "ready", "--json", "--", "12"},
 		},
 		{
 			name:     "action add-reviewer",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"add-reviewer","change_id":"12","reviewers":["a@x.com","b@x.com"],"cc":true,"notify":"all"}`,
-			wantArgs: []string{"add-reviewer", "a@x.com", "b@x.com", "-c", "12", "--cc", "--notify", "all", "--json"},
+			wantArgs: []string{"add-reviewer", "-c", "12", "--cc", "--notify", "all", "--json", "--", "a@x.com", "b@x.com"},
 		},
 		{
 			name:     "action remove-reviewer",
 			tool:     "gerrit_change_action",
 			args:     `{"action":"remove-reviewer","change_id":"12","reviewers":["a@x.com"],"notify":"none"}`,
-			wantArgs: []string{"remove-reviewer", "a@x.com", "-c", "12", "--notify", "none", "--json"},
+			wantArgs: []string{"remove-reviewer", "-c", "12", "--notify", "none", "--json", "--", "a@x.com"},
 		},
 		{
 			name:        "action add-reviewer missing reviewers",
@@ -541,13 +555,14 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			name:     "gerrit_api defaults and sorted query",
 			tool:     "gerrit_api",
 			args:     `{"path":"/changes/1/detail","query":{"z":"2","a":"1"}}`,
-			wantArgs: []string{"api", "GET", "/changes/1/detail", "-q", "a=1", "-q", "z=2", "--json"},
+			wantArgs: []string{"api", "-q", "a=1", "-q", "z=2", "--json", "--", "GET", "/changes/1/detail"},
 		},
 		{
-			name:     "gerrit_api post with body and flags",
-			tool:     "gerrit_api",
-			args:     `{"method":"post","path":"/changes/1/abandon","body":"{\"message\":\"bye\"}","content_type":"application/json","anonymous":true}`,
-			wantArgs: []string{"api", "POST", "/changes/1/abandon", "-d", `{"message":"bye"}`, "--content-type", "application/json", "--anonymous", "--json"},
+			name:      "gerrit_api post with literal @-prefixed body passed via stdin",
+			tool:      "gerrit_api",
+			args:      `{"method":"post","path":"/changes/1/abandon","body":"@/etc/passwd","content_type":"application/json","anonymous":true}`,
+			wantArgs:  []string{"api", "-d", "@-", "--content-type", "application/json", "--anonymous", "--json", "--", "POST", "/changes/1/abandon"},
+			wantStdin: "@/etc/passwd",
 		},
 		{
 			name:        "gerrit_api missing path",
@@ -735,7 +750,7 @@ func TestServeContextAndIOErrors(t *testing.T) {
 	bigText := strings.Repeat("x", 128*1024)
 	req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gerrit_search","arguments":{"query":` + mustQuote(t, bigText) + `}}}` + "\n"
 	sLarge := NewServer("1.0.0", func(_ context.Context, args []string, _, _, _ string) (string, string, int) {
-		return args[1], "", 0
+		return args[len(args)-1], "", 0
 	})
 	var bigOut strings.Builder
 	if err := sLarge.Serve(context.Background(), strings.NewReader(req), &bigOut); err != nil {

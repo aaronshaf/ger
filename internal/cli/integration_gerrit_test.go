@@ -146,6 +146,7 @@ func setupIsolatedGerritConfig(t *testing.T, g localGerritEnv) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("GER_CONFIG_DIR", filepath.Join(home, ".ger"))
+	t.Setenv("GER_PROFILE", "")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")

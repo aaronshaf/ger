@@ -65,8 +65,15 @@ func TestProfilesCommandLifecycleAndFormats(t *testing.T) {
 	rSetupKeep := runCLI(t, "", "\n\n\n\n", "setup", "--profile", "work")
 	rSetupKeep.wantCode(t, apperr.ExitOK)
 
-	// Invalid profile name rejected before prompting.
+	// Invalid profile name rejected before prompting, and --default requires --profile.
 	runCLI(t, "", "", "setup", "--profile", "bad name!").wantCode(t, apperr.ExitConfig)
+	runCLI(t, "", "", "setup", "--default").wantCode(t, apperr.ExitUsage)
+
+	// normalizeVoteArgs skips --profile <name> when locating vote/review subcommand.
+	gotNorm := normalizeVoteArgs([]string{"--profile", "work", "vote", "12345", "--label", "Code-Review", "+2"})
+	if strings.Join(gotNorm, " ") != "--profile work vote 12345 --label Code-Review=+2" {
+		t.Fatalf("normalizeVoteArgs(--profile) = %q", strings.Join(gotNorm, " "))
+	}
 
 	// Unwritable config dir surfaces WriteProfile error in setup --profile.
 	notADir := filepath.Join(t.TempDir(), "file-blocker")
@@ -188,7 +195,6 @@ func (failingMCPReader) Read([]byte) (int, error) { return 0, errors.New("stdin 
 
 func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 	srv, _ := setupTestServer(t)
-	home := os.Getenv("HOME")
 	if err := config.WriteProfile("alt", &config.Config{
 		Host:     srv.URL,
 		Username: fakegerrit.Username,
@@ -196,7 +202,6 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 	}, false); err != nil {
 		t.Fatal(err)
 	}
-	_ = home
 
 	workDir := t.TempDir()
 	reqLines := strings.Join([]string{
@@ -205,13 +210,15 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gerrit_show","arguments":{"change_id":"12345","no_diff":true,"work_dir":` + mustJSONQuote(t, workDir) + `,"profile":"alt"}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gerrit_show","arguments":{"change_id":"99999"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"gerrit_search","arguments":{"query":"-is:wip","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"gerrit_api","arguments":{"method":"POST","path":"/changes/12345/topic","body":"@/nonexistent/local/file"}}}`,
 	}, "\n") + "\n"
 
 	r := runCLI(t, workDir, reqLines, "mcp")
 	r.wantCode(t, apperr.ExitOK)
 	outLines := strings.Split(strings.TrimSpace(r.stdout), "\n")
-	if len(outLines) != 4 {
-		t.Fatalf("expected 4 JSON-RPC response lines, got %d:\n%s", len(outLines), r.stdout)
+	if len(outLines) != 6 {
+		t.Fatalf("expected 6 JSON-RPC response lines, got %d:\n%s", len(outLines), r.stdout)
 	}
 	for i, line := range outLines {
 		var m map[string]any
@@ -230,6 +237,12 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 	}
 	if !strings.Contains(outLines[3], `"isError":true`) {
 		t.Fatalf("expected isError:true for 404 change: %s", outLines[3])
+	}
+	if !strings.Contains(outLines[4], `"isError":false`) {
+		t.Fatalf("expected negation query -is:wip to succeed via -- separator: %s", outLines[4])
+	}
+	if strings.Contains(outLines[5], "no such file") || strings.Contains(outLines[5], "Failed to read") {
+		t.Fatalf("gerrit_api must not interpret @-prefixed body as local file path: %s", outLines[5])
 	}
 
 	// Reader I/O error -> ExitInternal.

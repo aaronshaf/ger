@@ -12,6 +12,7 @@ func isolateCov100Home(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GER_CONFIG_DIR", t.TempDir())
+	t.Setenv("GER_PROFILE", "")
 }
 
 func TestRunCov100VersionFlagExitsZero(t *testing.T) {
