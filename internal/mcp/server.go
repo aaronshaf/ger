@@ -23,7 +23,7 @@ const (
 	maxScannerBuffer      = 10 * 1024 * 1024
 	defaultPollInterval   = 15 * time.Second
 
-	serverInstructions   = "Gerrit Code Review MCP server backed by ger. Omit change_id to auto-detect from HEAD's Change-Id footer in work_dir. Pass profile to target a named ~/.ger/config.json profile, or omit to auto-match by git remote. Use gerrit_api for any Gerrit REST endpoint not covered by a dedicated tool. For Code Mode, read the TypeScript declarations at gerrit://schema/types.d.ts. Read gerrit:// resources for changes, diffs, comments, and profiles. Workflow prompts: review-change, address-comments, summarize-change, triage-incoming."
+	serverInstructions   = "Gerrit Code Review MCP server backed by ger. Omit change_id to auto-detect from HEAD's Change-Id footer in work_dir. Pass profile to target a named ~/.ger/config.json profile, or omit to auto-match by git remote. Use gerrit_api for any Gerrit REST endpoint not covered by a dedicated tool. For Code Mode, read the TypeScript declarations at gerrit://schema/types.d.ts and catalog at gerrit://schema/tools.json. Read or subscribe to gerrit:// resources for changes, diffs, comments, and profiles. Use MCP Events (events/list, events/poll, events/stream) for cursor-resilient change/comment/incoming updates. Workflow prompts: review-change, address-comments, summarize-change, triage-incoming."
 	readOnlyInstructions = " Read-only mode is on: only read tools are listed, and write tools are rejected."
 
 	codeParseError      = -32700
@@ -81,6 +81,7 @@ type Server struct {
 	readOnly     bool
 	pollInterval time.Duration
 	now          func() time.Time
+	events       *eventEngine
 
 	writeMu sync.Mutex
 	writer  io.Writer
@@ -129,6 +130,7 @@ func NewServer(version string, run Runner, opts ...Option) *Server {
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.events = newEventEngine(s.safeRun, s.pollInterval, s.now)
 	return s
 }
 
@@ -430,7 +432,7 @@ func (s *Server) handleLine(ctx context.Context, line string, wg *sync.WaitGroup
 		return
 	}
 	switch req.Method {
-	case "tools/call", "resources/read":
+	case "tools/call", "resources/read", "events/poll", "events/stream":
 		s.startAsync(ctx, req, wg)
 	default:
 		s.reply(s.handleRequest(ctx, req))
@@ -482,14 +484,15 @@ func (s *Server) startAsync(ctx context.Context, req rpcRequest, wg *sync.WaitGr
 		return
 	}
 	token := progressToken(req.Params)
+	isStream := req.Method == "events/stream"
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		defer cancel()
-		if token != nil {
+		if token != nil && !isStream {
 			s.notifyProgress(token, 0, "started")
 		}
-		resp := s.dispatchAsync(reqCtx, req)
+		resp := s.dispatchAsync(reqCtx, req, token)
 		s.mu.Lock()
 		delete(s.inFlight, key)
 		cancelled := entry.cancelled
@@ -497,18 +500,59 @@ func (s *Server) startAsync(ctx context.Context, req rpcRequest, wg *sync.WaitGr
 		if cancelled {
 			return
 		}
-		if token != nil {
+		if token != nil && !isStream {
 			s.notifyProgress(token, 1, "completed")
 		}
 		s.reply(resp)
 	}()
 }
 
-func (s *Server) dispatchAsync(ctx context.Context, req rpcRequest) *rpcResponse {
-	if req.Method == "resources/read" {
+func (s *Server) dispatchAsync(ctx context.Context, req rpcRequest, token json.RawMessage) *rpcResponse {
+	switch req.Method {
+	case "resources/read":
 		return s.handleResourcesRead(ctx, req.ID, req.Params)
+	case "events/poll":
+		return s.handleEventsPoll(ctx, req.ID, req.Params)
+	case "events/stream":
+		return s.handleEventsStream(ctx, req.ID, req.Params, token)
+	default:
+		return s.handleToolsCall(ctx, req.ID, req.Params)
 	}
-	return s.handleToolsCall(ctx, req.ID, req.Params)
+}
+
+func (s *Server) handleEventsPoll(ctx context.Context, id, rawParams json.RawMessage) *rpcResponse {
+	res, rerr := s.events.Poll(ctx, rawParams)
+	if rerr != nil {
+		return errorResponse(id, rerr.Code, rerr.Message)
+	}
+	s.emitLog("info", "ger", map[string]any{"event": "events/poll", "count": len(res.Events), "time": s.now().UTC().Format(time.RFC3339)})
+	return resultResponse(id, res)
+}
+
+func (s *Server) handleEventsStream(ctx context.Context, id, rawParams, token json.RawMessage) *rpcResponse {
+	emit := func(ev eventOccurrence) error {
+		return s.writeMsg(map[string]any{
+			"jsonrpc": jsonrpcVersion,
+			"method":  "notifications/events/event",
+			"params":  ev,
+		})
+	}
+	var progressFn func(int, string)
+	if token != nil {
+		progressFn = func(count int, msg string) {
+			s.notify("notifications/progress", map[string]any{
+				"progressToken": token,
+				"progress":      count,
+				"message":       msg,
+			})
+		}
+	}
+	res, rerr := s.events.Stream(ctx, rawParams, emit, progressFn)
+	if rerr != nil {
+		return errorResponse(id, rerr.Code, rerr.Message)
+	}
+	s.emitLog("info", "ger", map[string]any{"event": "events/stream", "count": res.EventCount, "time": s.now().UTC().Format(time.RFC3339)})
+	return resultResponse(id, res)
 }
 
 // progressToken returns _meta.progressToken when it is a string or number, else nil.
@@ -534,8 +578,10 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) *rpcResponse
 		return resultResponse(req.ID, struct{}{})
 	case "tools/list":
 		return resultResponse(req.ID, toolsListResult{Tools: s.activeSpecs()})
-	case "tools/call", "resources/read":
-		return s.dispatchAsync(ctx, req)
+	case "tools/call", "resources/read", "events/poll", "events/stream":
+		return s.dispatchAsync(ctx, req, progressToken(req.Params))
+	case "events/list":
+		return resultResponse(req.ID, s.events.List())
 	case "resources/list":
 		return resultResponse(req.ID, resourceListResult{Resources: staticResources})
 	case "resources/templates/list":
@@ -1403,13 +1449,14 @@ func registeredTools() []toolDef {
 							Type:        "object",
 							Description: "One inline comment or reply",
 							Properties: map[string]schemaProp{
-								"file":       {Type: "string", Description: "File path the comment is on"},
-								"line":       {Type: "integer", Description: "Line number; omit for a file-level comment"},
-								"message":    {Type: "string", Description: "Comment text"},
-								"reply_to":   {Type: "string", Description: "Comment id to reply to"},
-								"unresolved": {Type: "boolean", Description: "Whether the thread stays unresolved"},
-								"side":       {Type: "string", Description: "Diff side", Enum: []string{"PARENT", "REVISION"}},
-								"patchset":   {Type: "integer", Description: "Patchset number the comment is on"},
+								"file":        {Type: "string", Description: "File path the comment is on"},
+								"path":        {Type: "string", Description: "Alias for file path"},
+								"line":        {Type: "integer", Description: "Line number; omit for a file-level comment"},
+								"message":     {Type: "string", Description: "Comment text"},
+								"in_reply_to": {Type: "string", Description: "Parent comment ID to reply to"},
+								"unresolved":  {Type: "boolean", Description: "Whether the thread stays unresolved"},
+								"side":        {Type: "string", Description: "Diff side", Enum: []string{"PARENT", "REVISION"}},
+								"patch_set":   {Type: "integer", Description: "Patchset number the comment is on"},
 							},
 							Required: []string{"message"},
 						}},

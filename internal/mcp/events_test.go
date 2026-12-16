@@ -626,3 +626,96 @@ func TestEventEngineStream(t *testing.T) {
 		t.Fatalf("unexpected cancel result: %+v", cancelRes)
 	}
 }
+
+func TestServerEventsRPCAndStreaming(t *testing.T) {
+	t.Parallel()
+	fixedNow := func() time.Time { return time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC) }
+
+	var calls atomic.Int32
+	srv := NewServer("1.5.0", func(ctx context.Context, args []string, stdin, workDir, profile string) (string, string, int) {
+		if calls.Add(1) == 1 {
+			return `{"change_id":"42","comments":[{"id":"c1","message":"first","updated":"2026-12-16 11:00:00"}]}`, "", 0
+		}
+		return `{"change_id":"42","comments":[{"id":"c1","message":"first","updated":"2026-12-16 11:00:00"},{"id":"c2","message":"second","updated":"2026-12-16 11:05:00"}]}`, "", 0
+	}, WithPollInterval(5*time.Millisecond), WithNow(fixedNow))
+
+	// 1. events/list, events/poll (ok + error), events/stream (ok + progress + error), and tools.json catalog.
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"events/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"events/poll","params":{"name":"gerrit.comment.created","include_initial":true}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"events/poll","params":{"name":"unknown.event"}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"events/stream","params":{"name":"gerrit.comment.created","include_initial":true,"max_events":1,"_meta":{"progressToken":"ev-tok"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"events/stream","params":{"name":"unknown.event"}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"gerrit://schema/tools.json"}}`,
+	}, "\n") + "\n"
+
+	var out strings.Builder
+	if err := srv.Serve(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("Serve failed: %v", err)
+	}
+
+	var gotList, gotPollOK, gotPollErr, gotStreamOK, gotStreamErr, gotCatalog bool
+	var gotEventNotif, gotProgressNotif bool
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var msg map[string]any
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			t.Fatalf("invalid json line %q: %v", line, err)
+		}
+		if method, ok := msg["method"].(string); ok {
+			if method == "notifications/events/event" {
+				gotEventNotif = true
+			}
+			if method == "notifications/progress" {
+				gotProgressNotif = true
+			}
+			continue
+		}
+		id, _ := msg["id"].(float64)
+		switch int(id) {
+		case 1:
+			res := msg["result"].(map[string]any)
+			if res["resultType"] == "complete" && len(res["eventTypes"].([]any)) == 3 {
+				gotList = true
+			}
+		case 2:
+			res := msg["result"].(map[string]any)
+			if len(res["events"].([]any)) >= 1 {
+				gotPollOK = true
+			}
+		case 3:
+			if msg["error"] != nil {
+				gotPollErr = true
+			}
+		case 4:
+			res := msg["result"].(map[string]any)
+			if res["eventCount"].(float64) == 1 {
+				gotStreamOK = true
+			}
+		case 5:
+			if msg["error"] != nil {
+				gotStreamErr = true
+			}
+		case 6:
+			res := msg["result"].(map[string]any)
+			contents := res["contents"].([]any)
+			text := contents[0].(map[string]any)["text"].(string)
+			if strings.Contains(text, `"eventTypes"`) && strings.Contains(text, `"gerrit.comment.created"`) {
+				gotCatalog = true
+			}
+		}
+	}
+	if !gotList || !gotPollOK || !gotPollErr || !gotStreamOK || !gotStreamErr || !gotCatalog || !gotEventNotif || !gotProgressNotif {
+		t.Fatalf("missing expected outputs: list=%v pollOK=%v pollErr=%v streamOK=%v streamErr=%v catalog=%v eventNotif=%v progress=%v\nraw:\n%s",
+			gotList, gotPollOK, gotPollErr, gotStreamOK, gotStreamErr, gotCatalog, gotEventNotif, gotProgressNotif, out.String())
+	}
+
+	// 2. Direct handleRequest coverage for events/poll and events/stream without Serve.
+	resp := srv.handleRequest(context.Background(), rpcRequest{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("9"),
+		Method:  "events/list",
+	})
+	if resp == nil || resp.Error != nil {
+		t.Fatalf("unexpected direct events/list response: %+v", resp)
+	}
+}

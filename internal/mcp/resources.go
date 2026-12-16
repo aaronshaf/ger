@@ -167,7 +167,7 @@ func (s *Server) readResource(ctx context.Context, uri string) (resourceContent,
 	case "types":
 		return resourceContent{mime: mimeTS, text: GenerateTypeScriptDefs(s.activeSpecs())}, nil
 	case "tools":
-		return resourceContent{mime: mimeJSON, text: GenerateToolCatalogJSON(s.activeSpecs())}, nil
+		return resourceContent{mime: mimeJSON, text: GenerateToolCatalogJSON(s.activeSpecs(), s.events.List().EventTypes...)}, nil
 	}
 	stdout, stderr, exitCode := s.safeRun(ctx, ref.cliArgs(), "", "", ref.profile)
 	if exitCode != 0 {

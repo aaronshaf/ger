@@ -37,12 +37,13 @@ func GenerateTypeScriptDefs(specs []toolSpec) string {
 	return b.String()
 }
 
-// GenerateToolCatalogJSON renders tool specs as an indented JSON catalog for progressive discovery.
-func GenerateToolCatalogJSON(specs []toolSpec) string {
+// GenerateToolCatalogJSON renders tool specs and optional event types as an indented JSON catalog for progressive discovery.
+func GenerateToolCatalogJSON(specs []toolSpec, eventTypes ...eventTypeSpec) string {
 	tools := append(make([]toolSpec, 0, len(specs)), specs...)
 	b, _ := json.MarshalIndent(struct {
-		Tools []toolSpec `json:"tools"`
-	}{Tools: tools}, "", "  ")
+		Tools      []toolSpec      `json:"tools"`
+		EventTypes []eventTypeSpec `json:"eventTypes,omitempty"`
+	}{Tools: tools, EventTypes: eventTypes}, "", "  ")
 	return string(b) + "\n"
 }
 
