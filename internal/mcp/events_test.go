@@ -709,7 +709,7 @@ func TestServerEventsRPCAndStreaming(t *testing.T) {
 			gotList, gotPollOK, gotPollErr, gotStreamOK, gotStreamErr, gotCatalog, gotEventNotif, gotProgressNotif, out.String())
 	}
 
-	// 2. Direct handleRequest coverage for events/poll and events/stream without Serve.
+	// 2. Direct handleRequest coverage for events/list without Serve.
 	resp := srv.handleRequest(context.Background(), rpcRequest{
 		JSONRPC: "2.0",
 		ID:      json.RawMessage("9"),
@@ -717,5 +717,61 @@ func TestServerEventsRPCAndStreaming(t *testing.T) {
 	})
 	if resp == nil || resp.Error != nil {
 		t.Fatalf("unexpected direct events/list response: %+v", resp)
+	}
+
+	// 3. Oversized cursor rejected with -32602.
+	hugeCursor := strings.Repeat("A", maxCursorBytes+1)
+	if _, _, rpcErr := decodeCursor(hugeCursor, eventChangeUpdated); rpcErr == nil || rpcErr.Code != codeInvalidParams {
+		t.Fatalf("expected -32602 for oversized cursor, got %+v", rpcErr)
+	}
+
+	// 4. Comment watermark skips old comments evicted from FIFO SeenIDs.
+	oldCursor := encodeCursor(eventCursor{
+		Event:   eventCommentCreated,
+		Updated: "2026-12-16 12:00:00",
+		SeenIDs: []string{"c_latest"},
+	})
+	eng := newEventEngine(func(context.Context, []string, string, string, string) (string, string, int) {
+		return `{"change_id":"42","comments":[
+			{"id":"c_evicted_old","message":"ancient","updated":"2026-12-16 10:00:00"},
+			{"id":"c_latest","message":"seen","updated":"2026-12-16 12:00:00"},
+			{"id":"c_new","message":"fresh","updated":"2026-12-16 12:05:00"}
+		]}`, "", 0
+	}, time.Millisecond, fixedNow)
+	pollRes, rpcErr := eng.Poll(context.Background(), json.RawMessage(`{"name":"gerrit.comment.created","cursor":`+mustQuote(t, oldCursor)+`}`))
+	if rpcErr != nil {
+		t.Fatalf("unexpected poll error: %+v", rpcErr)
+	}
+	if len(pollRes.Events) != 1 || pollRes.Events[0].Data["comment_id"] != "c_new" {
+		t.Fatalf("expected only c_new (skipping evicted old comment), got %+v", pollRes.Events)
+	}
+
+	// 5. Incoming watermarks prune stale changes on quiet poll.
+	staleCursor := encodeCursor(eventCursor{
+		Event: eventIncomingUpdated,
+		Watermarks: map[string]string{
+			"Ikeep:1":  "2026-12-16 10:00:00|NEW",
+			"Istale:2": "2026-12-16 09:00:00|NEW",
+		},
+	})
+	incEng := newEventEngine(func(context.Context, []string, string, string, string) (string, string, int) {
+		return `{"changes":[{"number":1,"change_id":"Ikeep","status":"NEW","updated":"2026-12-16 10:00:00"}]}`, "", 0
+	}, time.Millisecond, fixedNow)
+	incRes, rpcErr := incEng.Poll(context.Background(), json.RawMessage(`{"name":"gerrit.incoming.updated","cursor":`+mustQuote(t, staleCursor)+`}`))
+	if rpcErr != nil {
+		t.Fatalf("unexpected incoming poll error: %+v", rpcErr)
+	}
+	dec, _, rpcErr := decodeCursor(incRes.Cursor, eventIncomingUpdated)
+	if rpcErr != nil || len(dec.Watermarks) != 1 || dec.Watermarks["Ikeep:1"] == "" {
+		t.Fatalf("expected pruned watermarks with only Ikeep:1, got %+v (err=%+v)", dec.Watermarks, rpcErr)
+	}
+
+	// 6. Write error during events/stream emit fails the active Serve session.
+	srvFail := NewServer("1.5.0", func(context.Context, []string, string, string, string) (string, string, int) {
+		return `{"change_id":"42","comments":[{"id":"c1","message":"boom","updated":"2026-12-16 11:00:00"}]}`, "", 0
+	}, WithPollInterval(time.Millisecond), WithNow(fixedNow))
+	streamReq := `{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"gerrit.comment.created","include_initial":true,"max_events":1}}` + "\n"
+	if err := srvFail.Serve(context.Background(), strings.NewReader(streamReq), errWriter{}); err == nil || err.Error() != "boom write" {
+		t.Fatalf("expected boom write from stream emit failure, got %v", err)
 	}
 }

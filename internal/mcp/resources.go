@@ -87,7 +87,7 @@ var changeSubresources = []string{"diff", "comments", "files", "revisions"}
 // parseResourceURI validates a gerrit:// URI and identifies the resource it names.
 func parseResourceURI(raw string) (resourceRef, *rpcError) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "gerrit" {
+	if err != nil || u.Scheme != "gerrit" || u.User != nil || u.Fragment != "" || u.Opaque != "" {
 		return resourceRef{}, &rpcError{Code: codeInvalidParams, Message: "Unknown resource: " + raw}
 	}
 	var segs []string
@@ -95,7 +95,7 @@ func parseResourceURI(raw string) (resourceRef, *rpcError) {
 		segs = strings.Split(p, "/")
 	}
 	for _, seg := range segs {
-		if seg == "" || seg == "." || seg == ".." {
+		if strings.TrimSpace(seg) == "" || seg == "." || seg == ".." {
 			return resourceRef{}, &rpcError{Code: codeInvalidParams, Message: "Invalid resource path: " + raw}
 		}
 	}
@@ -206,6 +206,9 @@ func (s *Server) handleSubscribe(ctx context.Context, id, rawParams json.RawMess
 	content, rerr := s.readResource(ctx, p.URI)
 	if rerr != nil {
 		return errorResponse(id, rerr.Code, rerr.Message)
+	}
+	if ctx.Err() != nil {
+		return errorResponse(id, codeResourceFailure, ctx.Err().Error())
 	}
 	s.mu.Lock()
 	s.subs[p.URI] = hashText(content.text)

@@ -18,10 +18,10 @@ import (
 )
 
 const (
-	jsonrpcVersion        = "2.0"
-	latestProtocolVersion = "2025-06-18"
-	maxScannerBuffer      = 10 * 1024 * 1024
-	defaultPollInterval   = 15 * time.Second
+	jsonrpcVersion         = "2.0"
+	defaultProtocolVersion = "2025-06-18"
+	maxScannerBuffer       = 10 * 1024 * 1024
+	defaultPollInterval    = 15 * time.Second
 
 	serverInstructions   = "Gerrit Code Review MCP server backed by ger. Omit change_id to auto-detect from HEAD's Change-Id footer in work_dir. Pass profile to target a named ~/.ger/config.json profile, or omit to auto-match by git remote. Use gerrit_api for any Gerrit REST endpoint not covered by a dedicated tool. For Code Mode, read the TypeScript declarations at gerrit://schema/types.d.ts and catalog at gerrit://schema/tools.json. Read or subscribe to gerrit:// resources for changes, diffs, comments, and profiles. Use MCP Events (events/list, events/poll, events/stream) for cursor-resilient change/comment/incoming updates. Workflow prompts: review-change, address-comments, summarize-change, triage-incoming."
 	readOnlyInstructions = " Read-only mode is on: only read tools are listed, and write tools are rejected."
@@ -149,8 +149,10 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	s.sess = sess
 	s.mu.Unlock()
 	s.setWriter(out)
+	var wg sync.WaitGroup
 	defer func() {
 		cancel()
+		wg.Wait()
 		s.setWriter(nil)
 		s.mu.Lock()
 		s.sess = nil
@@ -178,7 +180,6 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		scanErr <- scanner.Err()
 	}()
 
-	var wg sync.WaitGroup
 	for {
 		select {
 		case <-serveCtx.Done():
@@ -427,16 +428,21 @@ func (s *Server) handleLine(ctx context.Context, line string, wg *sync.WaitGroup
 		s.handleNotification(req)
 		return
 	}
-	if strings.TrimSpace(string(req.ID)) == "null" {
-		s.reply(errorResponse(nullID, codeInvalidRequest, "Invalid Request: request id must not be null"))
+	if !isValidRPCID(req.ID) {
+		s.reply(errorResponse(nullID, codeInvalidRequest, "Invalid Request: request id must be a string or number"))
 		return
 	}
 	switch req.Method {
-	case "tools/call", "resources/read", "events/poll", "events/stream":
+	case "tools/call", "resources/read", "resources/subscribe", "events/poll", "events/stream":
 		s.startAsync(ctx, req, wg)
 	default:
 		s.reply(s.handleRequest(ctx, req))
 	}
+}
+
+func isValidRPCID(id json.RawMessage) bool {
+	s := strings.TrimSpace(string(id))
+	return len(s) > 0 && (s[0] == '"' || s[0] == '-' || (s[0] >= '0' && s[0] <= '9'))
 }
 
 type cancelledParams struct {
@@ -511,6 +517,8 @@ func (s *Server) dispatchAsync(ctx context.Context, req rpcRequest, token json.R
 	switch req.Method {
 	case "resources/read":
 		return s.handleResourcesRead(ctx, req.ID, req.Params)
+	case "resources/subscribe":
+		return s.handleSubscribe(ctx, req.ID, req.Params)
 	case "events/poll":
 		return s.handleEventsPoll(ctx, req.ID, req.Params)
 	case "events/stream":
@@ -531,11 +539,15 @@ func (s *Server) handleEventsPoll(ctx context.Context, id, rawParams json.RawMes
 
 func (s *Server) handleEventsStream(ctx context.Context, id, rawParams, token json.RawMessage) *rpcResponse {
 	emit := func(ev eventOccurrence) error {
-		return s.writeMsg(map[string]any{
+		if err := s.writeMsg(map[string]any{
 			"jsonrpc": jsonrpcVersion,
 			"method":  "notifications/events/event",
 			"params":  ev,
-		})
+		}); err != nil {
+			s.fail(err)
+			return err
+		}
+		return nil
 	}
 	var progressFn func(int, string)
 	if token != nil {
@@ -610,7 +622,7 @@ func (s *Server) handleInitialize(id, rawParams json.RawMessage) *rpcResponse {
 			return errorResponse(id, codeInvalidParams, "Invalid params: "+err.Error())
 		}
 	}
-	pv := latestProtocolVersion
+	pv := defaultProtocolVersion
 	if slices.Contains(supportedProtocolVersions, params.ProtocolVersion) {
 		pv = params.ProtocolVersion
 	}
@@ -1301,7 +1313,7 @@ func registeredTools() []toolDef {
 				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
 					"status":   {Type: "string", Description: "Result status"},
 					"change":   {Type: "object", Description: "Change metadata"},
-					"diff":     {Type: "string", Description: "Unified diff, absent when no_diff is set"},
+					"diff":     {Type: "string", Description: "Unified diff (empty string when no_diff is set)"},
 					"comments": {Type: "array", Description: "Comment threads on the change", Items: &schemaProp{Type: "object"}},
 					"messages": {Type: "array", Description: "Change messages", Items: &schemaProp{Type: "object"}},
 				}},
@@ -1351,7 +1363,7 @@ func registeredTools() []toolDef {
 					"status":    {Type: "string", Description: "Result status"},
 					"change_id": {Type: "string", Description: "Change-Id of the change"},
 					"file":      {Type: "string", Description: "File path"},
-					"revision":  {Type: "integer", Description: "Patchset number"},
+					"revision":  {Type: "string", Description: "Revision identifier (e.g. 'current' or patchset number string)"},
 					"content":   {Type: "string", Description: "Raw file content"},
 					"parent":    {Type: "integer", Description: "1-based parent commit index, when requested"},
 				}},
@@ -1420,14 +1432,16 @@ func registeredTools() []toolDef {
 					}),
 				},
 				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
-					"status":             {Type: "string", Description: "Result status"},
-					"change_id":          {Type: "string", Description: "Change-Id of the change"},
-					"change_number":      {Type: "integer", Description: "Change number"},
-					"files":              {Type: "array", Description: "Changed files, in files mode", Items: &schemaProp{Type: "object"}},
-					"revisions":          {Type: "array", Description: "Patchset revisions, in revisions mode", Items: &schemaProp{Type: "object"}},
-					"related":            {Type: "array", Description: "Related changes, in related mode", Items: &schemaProp{Type: "object"}},
-					"submitted_together": {Type: "array", Description: "Changes submitted with this one, in related mode", Items: &schemaProp{Type: "object"}},
-					"count":              {Type: "integer", Description: "Number of entries returned"},
+					"status":              {Type: "string", Description: "Result status"},
+					"change_id":           {Type: "string", Description: "Change-Id of the change"},
+					"change_number":       {Type: "integer", Description: "Change number"},
+					"current_patchset":    {Type: "integer", Description: "Current patchset number, in revisions mode"},
+					"files":               {Type: "array", Description: "Changed files, in files mode", Items: &schemaProp{Type: "object"}},
+					"revisions":           {Type: "array", Description: "Patchset revisions, in revisions mode", Items: &schemaProp{Type: "object"}},
+					"related":             {Type: "array", Description: "Related changes, in related mode", Items: &schemaProp{Type: "object"}},
+					"submitted_together":  {Type: "array", Description: "Changes submitted with this one, in related mode", Items: &schemaProp{Type: "object"}},
+					"non_visible_changes": {Type: "integer", Description: "Count of non-visible submitted-together changes, in related mode"},
+					"count":               {Type: "integer", Description: "Number of entries returned"},
 				}},
 				Annotations: readOnlyAnnotations("List Files, Revisions, or Relations"),
 			},
@@ -1449,9 +1463,19 @@ func registeredTools() []toolDef {
 							Type:        "object",
 							Description: "One inline comment or reply",
 							Properties: map[string]schemaProp{
-								"file":        {Type: "string", Description: "File path the comment is on"},
-								"path":        {Type: "string", Description: "Alias for file path"},
-								"line":        {Type: "integer", Description: "Line number; omit for a file-level comment"},
+								"file": {Type: "string", Description: "File path the comment is on"},
+								"path": {Type: "string", Description: "Alias for file path"},
+								"line": {Type: "integer", Description: "Line number; omit for a file-level comment"},
+								"range": {
+									Type:        "object",
+									Description: "Optional multi-line/column comment range",
+									Properties: map[string]schemaProp{
+										"start_line":      {Type: "integer", Description: "1-based start line"},
+										"start_character": {Type: "integer", Description: "0-based start column"},
+										"end_line":        {Type: "integer", Description: "1-based end line"},
+										"end_character":   {Type: "integer", Description: "0-based end column"},
+									},
+								},
 								"message":     {Type: "string", Description: "Comment text"},
 								"in_reply_to": {Type: "string", Description: "Parent comment ID to reply to"},
 								"unresolved":  {Type: "boolean", Description: "Whether the thread stays unresolved"},
@@ -1469,11 +1493,17 @@ func registeredTools() []toolDef {
 					}),
 				},
 				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
-					"status":          {Type: "string", Description: "Result status"},
-					"change_id":       {Type: "string", Description: "Change-Id of the change"},
-					"message":         {Type: "string", Description: "Review message posted"},
-					"labels":          {Type: "object", Description: "Votes applied, keyed by label name", AdditionalProperties: &schemaProp{Type: "integer"}},
-					"comments_posted": {Type: "integer", Description: "Number of inline comments posted"},
+					"status":        {Type: "string", Description: "Result status"},
+					"change_id":     {Type: "string", Description: "Change-Id of the change"},
+					"change_number": {Type: "integer", Description: "Change number"},
+					"subject":       {Type: "string", Description: "Change subject"},
+					"comment_count": {Type: "integer", Description: "Number of inline comments posted"},
+					"message":       {Type: "string", Description: "Review message posted"},
+					"labels":        {Type: "object", Description: "Votes applied, keyed by label name", AdditionalProperties: &schemaProp{Type: "integer"}},
+					"ready":         {Type: "boolean", Description: "True if marked ready for review"},
+					"wip":           {Type: "boolean", Description: "True if marked work-in-progress"},
+					"notify":        {Type: "string", Description: "Notification level applied"},
+					"tag":           {Type: "string", Description: "Review tag applied"},
 				}},
 				Annotations: writeNonDestructiveAnnotations("Submit Gerrit Review"),
 			},
@@ -1499,12 +1529,15 @@ func registeredTools() []toolDef {
 					}),
 				},
 				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
-					"status":    {Type: "string", Description: "Result status"},
-					"change_id": {Type: "string", Description: "Change-Id of the change"},
-					"action":    {Type: "string", Description: "Draft operation performed"},
-					"drafts":    {Type: "array", Description: "Draft comments, for list", Items: &schemaProp{Type: "object"}},
-					"draft":     {Type: "object", Description: "Single draft comment, for add"},
-					"count":     {Type: "integer", Description: "Number of drafts returned"},
+					"status":      {Type: "string", Description: "Result status"},
+					"change_id":   {Type: "string", Description: "Change-Id of the change"},
+					"draft_count": {Type: "integer", Description: "Number of drafts returned, for list"},
+					"drafts":      {Type: "array", Description: "Draft comments, for list", Items: &schemaProp{Type: "object"}},
+					"draft":       {Type: "object", Description: "Single draft comment, for add"},
+					"draft_id":    {Type: "string", Description: "Deleted draft ID, for delete"},
+					"revision":    {Type: "string", Description: "Revision identifier, for delete"},
+					"message":     {Type: "string", Description: "Publish review message, for publish"},
+					"notify":      {Type: "string", Description: "Notification level applied, for publish"},
 				}},
 				Annotations: destructiveAnnotations("Manage Draft Comments"),
 			},

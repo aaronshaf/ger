@@ -33,7 +33,7 @@ jobs:
           go test -race -count=1 -coverprofile=coverage.out $prod_pkgs
           missing=0
           for pkg in $prod_pkgs; do
-            if ! grep -q "^${pkg}/" coverage.out; then
+            if ! awk -v p="${pkg}/" 'index($0, p)==1 {f=1; exit} END {exit !f}' coverage.out; then
               echo "FAIL: package ${pkg} has no coverage data (add tests)"
               missing=1
             fi
@@ -89,7 +89,7 @@ jobs:
           go test -race -count=1 -coverprofile=coverage.out $prod_pkgs
           missing=0
           for pkg in $prod_pkgs; do
-            if ! grep -q "^${pkg}/" coverage.out; then
+            if ! awk -v p="${pkg}/" 'index($0, p)==1 {f=1; exit} END {exit !f}' coverage.out; then
               echo "FAIL: package ${pkg} has no coverage data (add tests)"
               missing=1
             fi

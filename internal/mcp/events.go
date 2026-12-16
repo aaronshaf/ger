@@ -213,9 +213,16 @@ func encodeCursor(c eventCursor) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+const (
+	maxCursorBytes = 64 * 1024
+)
+
 func decodeCursor(raw, expectedEvent string) (eventCursor, bool, *rpcError) {
 	if raw == "" {
 		return eventCursor{Version: cursorVersion, Event: expectedEvent}, false, nil
+	}
+	if len(raw) > maxCursorBytes {
+		return eventCursor{}, false, &rpcError{Code: codeInvalidParams, Message: "Invalid cursor: exceeds maximum length"}
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
@@ -517,6 +524,7 @@ func (e *eventEngine) pollCommentCreated(ctx context.Context, params eventsPollP
 	for _, id := range seen {
 		seenSet[id] = struct{}{}
 	}
+	watermark := cur.Updated
 
 	commentID := func(c rawComment) string {
 		if c.ID != "" {
@@ -532,11 +540,15 @@ func (e *eventEngine) pollCommentCreated(ctx context.Context, params eventsPollP
 				seenSet[cid] = struct{}{}
 				seen = append(seen, cid)
 			}
+			if c.Updated > watermark {
+				watermark = c.Updated
+			}
 		}
 		return eventsPollResult{
 			Events: []eventOccurrence{},
 			Cursor: encodeCursor(eventCursor{
 				Event:   eventCommentCreated,
+				Updated: watermark,
 				SeenIDs: capSeenIDs(seen),
 			}),
 		}, nil
@@ -549,9 +561,13 @@ func (e *eventEngine) pollCommentCreated(ctx context.Context, params eventsPollP
 	var unseen []unseenEntry
 	for _, c := range payload.Comments {
 		cid := commentID(c)
-		if _, ok := seenSet[cid]; !ok {
-			unseen = append(unseen, unseenEntry{id: cid, c: c})
+		if _, ok := seenSet[cid]; ok {
+			continue
 		}
+		if hasCursor && cur.Updated != "" && c.Updated != "" && c.Updated < cur.Updated {
+			continue
+		}
+		unseen = append(unseen, unseenEntry{id: cid, c: c})
 	}
 
 	truncated := false
@@ -565,8 +581,12 @@ func (e *eventEngine) pollCommentCreated(ctx context.Context, params eventsPollP
 	for _, item := range unseen {
 		seenSet[item.id] = struct{}{}
 		seen = append(seen, item.id)
+		if item.c.Updated > watermark {
+			watermark = item.c.Updated
+		}
 		evCursor := encodeCursor(eventCursor{
 			Event:   eventCommentCreated,
+			Updated: watermark,
 			SeenIDs: capSeenIDs(seen),
 		})
 		events = append(events, eventOccurrence{
@@ -668,13 +688,20 @@ func (e *eventEngine) pollIncomingUpdated(ctx context.Context, params eventsPoll
 		return payload.Changes[i].Updated < payload.Changes[j].Updated
 	})
 
-	watermarks := cloneStringMap(cur.Watermarks)
-
 	changeKey := func(ch rawChange) string {
 		return fmt.Sprintf("%s:%d", firstNonEmpty(ch.ChangeID, ch.ID), ch.Number)
 	}
 	watermarkFor := func(ch rawChange) string {
 		return ch.Updated + "|" + ch.Status
+	}
+
+	// Prune watermarks to keys present in the current snapshot so cursor size stays bounded.
+	watermarks := make(map[string]string, len(payload.Changes))
+	for _, ch := range payload.Changes {
+		k := changeKey(ch)
+		if prev, ok := cur.Watermarks[k]; ok {
+			watermarks[k] = prev
+		}
 	}
 
 	if !hasCursor && !params.IncludeInitial {
@@ -739,7 +766,7 @@ func (e *eventEngine) pollIncomingUpdated(ctx context.Context, params eventsPoll
 
 	if len(events) == 0 {
 		outCursor := params.Cursor
-		if !hasCursor {
+		if !hasCursor || len(watermarks) != len(cur.Watermarks) {
 			outCursor = encodeCursor(eventCursor{
 				Event:      eventIncomingUpdated,
 				Watermarks: watermarks,

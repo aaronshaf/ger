@@ -24,20 +24,21 @@ test-race:
 	go test -race -count=1 ./...
 
 cover:
-	@trap 'rm -f coverage.out' EXIT; \
-	prod_pkgs=$$(go list ./... | grep -v -E '/internal/fakegerrit$$') && \
-	go test -count=1 -coverprofile=coverage.out $$prod_pkgs && \
+	@set -eu; \
+	trap 'rm -f coverage.out' EXIT; \
+	prod_pkgs=$$(go list ./... | grep -v -E '/internal/fakegerrit$$'); \
+	go test -count=1 -coverprofile=coverage.out $$prod_pkgs; \
 	missing=0; \
 	for pkg in $$prod_pkgs; do \
-		if ! grep -q "^$${pkg}/" coverage.out; then \
+		if ! awk -v p="$${pkg}/" 'index($$0, p)==1 {f=1; exit} END {exit !f}' coverage.out; then \
 			echo "FAIL: package $${pkg} has no coverage data"; \
 			missing=1; \
 		fi; \
 	done; \
 	if [ "$$missing" -ne 0 ]; then exit 1; fi; \
-	total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}') && \
-	uncovered=$$(awk 'NR>1 && $$3==0 {u+=$$2} END {print u+0}' coverage.out) && \
-	echo "Total statement coverage: $${total}% (minimum: $(MIN_COV)%, uncovered statements: $${uncovered})" && \
+	total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}'); \
+	uncovered=$$(awk 'NR>1 && $$3==0 {u+=$$2} END {print u+0}' coverage.out); \
+	echo "Total statement coverage: $${total}% (minimum: $(MIN_COV)%, uncovered statements: $${uncovered})"; \
 	if awk -v t="$$total" -v m="$(MIN_COV)" -v u="$$uncovered" 'BEGIN { exit !(t+0 < m+0 || (m+0 >= 100.0 && u+0 > 0)) }'; then \
 		echo "FAIL: coverage $${total}% with $${uncovered} uncovered statement(s) fails $(MIN_COV)% gate"; \
 		awk 'NR>1 && $$3==0 {print "  " $$1 " (" $$2 " stmt)"}' coverage.out; \

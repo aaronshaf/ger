@@ -908,3 +908,78 @@ func TestInitializeRequestForUnknownFields(t *testing.T) {
 		t.Fatalf("null params should be treated as absent: %+v", resp)
 	}
 }
+
+func TestReviewHardeningRegressions(t *testing.T) {
+	t.Parallel()
+
+	// 1. Code Mode JSDoc escaping (*/ and newlines) and non-identifier/empty property key quoting.
+	dts := GenerateTypeScriptDefs([]toolSpec{{
+		Name:        "custom_tool",
+		Description: "Matches glob a/*/b\nwith newline",
+		InputSchema: jsonSchema{
+			Type: "object",
+			Properties: map[string]schemaProp{
+				"kebab-key": {Type: "string", Description: "closes */ comment\r\nline2"},
+				"":          {Type: "boolean"},
+				"normal_1":  {Type: "integer"},
+			},
+		},
+	}})
+	if strings.Contains(dts, "a/*/b") || strings.Contains(dts, "closes */ comment") {
+		t.Fatalf("unescaped */ in JSDoc:\n%s", dts)
+	}
+	if !strings.Contains(dts, `"kebab-key"?: string;`) || !strings.Contains(dts, `""?: boolean;`) || !strings.Contains(dts, `normal_1?: number;`) {
+		t.Fatalf("expected quoted non-identifier keys and unquoted identifier:\n%s", dts)
+	}
+
+	// 2. Resource URI rejects whitespace segments, userinfo, fragment, and opaque URIs.
+	for _, bad := range []string{
+		"gerrit://changes/12345/file/%20",
+		"gerrit://changes/%20",
+		"gerrit://user:pass@mine",
+		"gerrit://mine#frag",
+		"gerrit:opaque",
+	} {
+		if _, err := parseResourceURI(bad); err == nil || err.Code != codeInvalidParams {
+			t.Fatalf("expected -32602 for %q, got %+v", bad, err)
+		}
+	}
+
+	// 3. Non-string/non-number JSON-RPC IDs rejected with -32600.
+	s := NewServer("1", fixedRunner("{}", "", 0))
+	for _, badID := range []string{`{}`, `[]`, `true`, `false`, `null`} {
+		out := serveLines(t, s, `{"jsonrpc":"2.0","id":`+badID+`,"method":"ping"}`)
+		if len(out) != 1 || !strings.Contains(out[0], `-32600`) {
+			t.Fatalf("expected -32600 for id=%s, got %v", badID, out)
+		}
+	}
+
+	// 4. handleSubscribe respects cancelled context after readResource completes.
+	ctx, cancel := context.WithCancel(context.Background())
+	sSub := NewServer("1", func(_ context.Context, _ []string, _, _, _ string) (string, string, int) {
+		cancel()
+		return `{"status":"success"}`, "", 0
+	})
+	resp := sSub.handleSubscribe(ctx, json.RawMessage("1"), json.RawMessage(`{"uri":"gerrit://mine"}`))
+	if resp.Error == nil || resp.Error.Code != codeResourceFailure {
+		t.Fatalf("expected -32002 on cancelled subscribe, got %+v", resp)
+	}
+	if len(sSub.subs) != 0 {
+		t.Fatalf("cancelled subscribe must not register subscription: %+v", sSub.subs)
+	}
+
+	// 5. Verify aligned outputSchema fields for gerrit_cat, gerrit_review, gerrit_drafts, gerrit_files.
+	byName := NewServer("1", nil).byName
+	if got := byName["gerrit_cat"].spec.OutputSchema.Properties["revision"].Type; got != "string" {
+		t.Fatalf("gerrit_cat.outputSchema.revision must be string, got %q", got)
+	}
+	if _, ok := byName["gerrit_review"].spec.OutputSchema.Properties["comment_count"]; !ok {
+		t.Fatal("gerrit_review.outputSchema missing comment_count")
+	}
+	if _, ok := byName["gerrit_drafts"].spec.OutputSchema.Properties["draft_count"]; !ok {
+		t.Fatal("gerrit_drafts.outputSchema missing draft_count")
+	}
+	if _, ok := byName["gerrit_files"].spec.OutputSchema.Properties["current_patchset"]; !ok {
+		t.Fatal("gerrit_files.outputSchema missing current_patchset")
+	}
+}

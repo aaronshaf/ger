@@ -30,7 +30,7 @@ func GenerateTypeScriptDefs(specs []toolSpec) string {
 		if len(sp.InputSchema.Required) > 0 {
 			optional = ""
 		}
-		fmt.Fprintf(&b, "\n  /** %s */\n", sp.Description)
+		fmt.Fprintf(&b, "\n  /** %s */\n", sanitizeJSDoc(sp.Description))
 		fmt.Fprintf(&b, "  function %s(args%s: %s): Promise<%s>;\n", sp.Name, optional, argsName, resultType)
 	}
 	b.WriteString("}\n")
@@ -57,13 +57,13 @@ func tsObject(props map[string]schemaProp, required []string, indent string) str
 	for _, k := range sortedKeys(props) {
 		p := props[k]
 		if p.Description != "" {
-			fmt.Fprintf(&b, "%s  /** %s */\n", indent, p.Description)
+			fmt.Fprintf(&b, "%s  /** %s */\n", indent, sanitizeJSDoc(p.Description))
 		}
 		opt := "?"
 		if slices.Contains(required, k) {
 			opt = ""
 		}
-		fmt.Fprintf(&b, "%s  %s%s: %s;\n", indent, k, opt, tsType(p, indent+"  "))
+		fmt.Fprintf(&b, "%s  %s%s: %s;\n", indent, tsPropKey(k), opt, tsType(p, indent+"  "))
 	}
 	b.WriteString(indent + "}")
 	return b.String()
@@ -100,6 +100,35 @@ func tsType(p schemaProp, indent string) string {
 	default:
 		return "unknown"
 	}
+}
+
+func sanitizeJSDoc(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return strings.ReplaceAll(s, "*/", `*\/`)
+}
+
+func tsPropKey(k string) string {
+	if isTSIdentifier(k) {
+		return k
+	}
+	return strconv.Quote(k)
+}
+
+func isTSIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		letter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$'
+		digit := c >= '0' && c <= '9'
+		if (i == 0 && !letter) || (i > 0 && !letter && !digit) {
+			return false
+		}
+	}
+	return true
 }
 
 func pascalCase(name string) string {
