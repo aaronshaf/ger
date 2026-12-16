@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -406,12 +407,47 @@ func TestCovAddRemoveReviewerPartialAndValidation(t *testing.T) {
 	writeTestConfig(t, home, ts.URL)
 
 	pretty := runCLI(t, "", "", "add-reviewer", "good-one", "bad-one", "-c", "12345")
-	pretty.wantCode(t, 0)
+	pretty.wantCode(t, apperr.ExitError)
 	pretty.wantOut(t, "Added good-one")
 	pretty.wantErr(t, "Failed to add bad-one")
+	if strings.Contains(pretty.stderr, "✗ Error:") {
+		t.Errorf("pretty partial failure emitted duplicate error on stderr:\n%s", pretty.stderr)
+	}
 
-	runCLI(t, "", "", "add-reviewer", "good-one", "bad-one", "-c", "12345", "--json").wantOut(t, `"partial_failure"`)
-	runCLI(t, "", "", "add-reviewer", "good-one", "bad-one", "-c", "12345", "--xml").wantOut(t, `<status>partial_failure</status>`)
+	jsonRes := runCLI(t, "", "", "add-reviewer", "good-one", "bad-one", "-c", "12345", "--json")
+	jsonRes.wantCode(t, apperr.ExitError)
+	jsonRes.wantOut(t, `"partial_failure"`)
+	if jsonRes.stderr != "" {
+		t.Errorf("json partial failure unexpectedly wrote to stderr:\n%s", jsonRes.stderr)
+	}
+	jsonDec := json.NewDecoder(strings.NewReader(jsonRes.stdout))
+	var jsonPayload map[string]any
+	if err := jsonDec.Decode(&jsonPayload); err != nil {
+		t.Fatalf("json partial failure invalid JSON: %v\n%s", err, jsonRes.stdout)
+	}
+	var extraJSON any
+	if err := jsonDec.Decode(&extraJSON); err != io.EOF {
+		t.Fatalf("json partial failure emitted multiple JSON objects (err=%v):\n%s", err, jsonRes.stdout)
+	}
+
+	xmlRes := runCLI(t, "", "", "add-reviewer", "good-one", "bad-one", "-c", "12345", "--xml")
+	xmlRes.wantCode(t, apperr.ExitError)
+	xmlRes.wantOut(t, `<status>partial_failure</status>`)
+	if xmlRes.stderr != "" {
+		t.Errorf("xml partial failure unexpectedly wrote to stderr:\n%s", xmlRes.stderr)
+	}
+	if strings.Count(xmlRes.stdout, "<?xml ") != 1 {
+		t.Fatalf("xml partial failure emitted %d XML declarations, want 1:\n%s", strings.Count(xmlRes.stdout, "<?xml "), xmlRes.stdout)
+	}
+	xmlDec := xml.NewDecoder(strings.NewReader(strings.TrimSpace(xmlRes.stdout)))
+	var xmlRoot struct{}
+	if err := xmlDec.Decode(&xmlRoot); err != nil {
+		t.Fatalf("xml partial failure invalid XML: %v\n%s", err, xmlRes.stdout)
+	}
+	var extraXML struct{}
+	if err := xmlDec.Decode(&extraXML); err != io.EOF {
+		t.Fatalf("xml partial failure emitted trailing XML content (%v):\n%s", err, xmlRes.stdout)
+	}
 
 	runCLI(t, "", "", "add-reviewer", "reviewers", "-c", "12345", "--group").wantCode(t, 0)
 
