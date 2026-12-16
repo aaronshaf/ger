@@ -31,11 +31,13 @@ Prebuilt static binaries for macOS, Linux, and Windows are also available on the
 
 ### Configuration
 
-Credentials are stored in `~/.ger/config.json` (mode `0600`) created by `ger setup`, or supplied via environment variables:
+Credentials are stored in `~/.ger/config.json` (mode `0600`). Create the file with `ger setup`, or supply credentials through environment variables:
 
 - `GERRIT_HOST`
 - `GERRIT_USERNAME`
 - `GERRIT_PASSWORD`
+
+Run `ger status` to confirm the connection and `ger doctor` to check auth, server version, the git remote, the `commit-msg` hook, and the `HEAD` Change-Id.
 
 ## Key Features
 
@@ -44,6 +46,7 @@ Credentials are stored in `~/.ger/config.json` (mode `0600`) created by `ger set
 - **Batch comments & atomic reviews:** `ger comment --batch` and `ger review` combine votes, overall message, ready/WIP state, notification control, and `in_reply_to`/inline batch comments with pre-flight ID validation and per-patchset POST grouping.
 - **Rich Gerrit metadata & stacks:** `/detail`-backed `ger show` (with submit requirements, labels, attention set, `--no-diff`, `--patchset`), multi-file inter-patchset `ger diff --base <ps>`, `ger revisions`, `ger related`, `ger attention`, `ger hashtags`, and `ger doctor`.
 - **Change-Id auto-detection:** Omit `<change-id>` to auto-detect from the `Change-Id:` footer in `HEAD`.
+- **Full Gerrit REST API coverage:** Commands for changes, edits, projects, accounts, groups, access, server config, and plugins. `ger api [method] <path>` calls any other Gerrit or plugin endpoint with the configured auth, retries, and XSSI handling. See the [bundled skill](skills/gerrit-workflow/SKILL.md) for the full command list.
 - **Output formats:** Default pretty terminal output, `--json`, and `--xml` (CDATA-wrapped for LLMs).
 
 ## Common Commands
@@ -168,9 +171,19 @@ ger analyze [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD] [--repo <proj>] [-
 ger completion zsh > "${fpath[1]}/_ger"
 ```
 
+## Testing
+
+```bash
+make cover                # unit tests; fails below 100.0% statement coverage
+make integration-gerrit   # boot a disposable local Gerrit container on 127.0.0.1 and run live tests
+```
+
+`make integration-gerrit` uses a local container only. It never contacts a remote Gerrit server.
+
 ## Documentation
 
 - [Development Guide](DEVELOPMENT.md)
+- [Bundled agent skill](skills/gerrit-workflow/SKILL.md)
 - [Changelog](CHANGELOG.md)
 - [Agent Instructions](CLAUDE.md)
 

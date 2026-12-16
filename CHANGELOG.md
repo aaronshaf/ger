@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0
+
+### Coverage and docs
+
+- **Zero-gap coverage gate:** `make cover` now enforces 100.0% statement coverage and fails on any uncovered statement across the production packages.
+- **Bundled agent skill at full API parity:** `skills/gerrit-workflow/SKILL.md` covers the full `ger` command surface added in 1.3.0, including `ger api` and the admin namespaces for projects, accounts, groups, access, config, and plugins.
+- **README:** Documents the `ger status` and `ger doctor` checks, the testing targets, and the bundled skill.
+
 ## 1.3.0
 
 ### Full Gerrit REST API coverage
