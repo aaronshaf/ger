@@ -20,7 +20,7 @@ internal/fakegerrit/    in-memory Gerrit HTTP test server (synthetic data only)
 ```bash
 make build              # static binary ./ger
 make test-race          # full race-enabled unit, contract, pressure, and binary E2E suite
-make cover              # enforce >= 95% statement coverage on production packages
+make cover              # enforce 100.0% statement coverage (0 uncovered statements) on production packages
 make fuzz               # run all 11 native Go fuzz targets
 make pressure           # run concurrency, credential non-leakage, adversarial validation, and E2E tests
 make integration-gerrit # boot disposable local Gerrit/PolyGerrit container on 127.0.0.1 and run live E2E tests

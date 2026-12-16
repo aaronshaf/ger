@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,11 +21,14 @@ import (
 	"github.com/aaronshaf/ger/internal/config"
 	"github.com/aaronshaf/ger/internal/fakegerrit"
 	"github.com/aaronshaf/ger/internal/gerrit"
-	"github.com/aaronshaf/ger/internal/git"
 )
 
 func cov100DropConfig(t *testing.T) {
 	t.Helper()
+	t.Setenv("GERRIT_HOST", "")
+	t.Setenv("GERRIT_USERNAME", "")
+	t.Setenv("GERRIT_PASSWORD", "")
+	t.Setenv("GERRIT_RETRIGGER_COMMENT", "")
 	home := os.Getenv("HOME")
 	if err := os.Remove(filepath.Join(home, ".ger", "config.json")); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
@@ -111,6 +114,10 @@ func TestCov100StateAndVotePaths(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("GER_CONFIG_DIR", "")
+	t.Setenv("GERRIT_HOST", "")
+	t.Setenv("GERRIT_USERNAME", "")
+	t.Setenv("GERRIT_PASSWORD", "")
+	t.Setenv("GERRIT_RETRIGGER_COMMENT", "")
 	writeTestConfig(t, home, ts.URL)
 
 	r := runCLI(t, "", "", "abandon", "42", "-m", "bye", "--xml")
@@ -165,25 +172,23 @@ func TestCov100StateAndVotePaths(t *testing.T) {
 	srv2b.Changes["12345"].Submittable = &f
 	srv2b.Changes["12345"].Status = "NEW"
 	srv2b.Changes["12345"].Mergeable = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	tsBlock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/mergeable") {
+			cancel()
 			<-r.Context().Done()
 			return
 		}
 		srv2b.Server.Config.Handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(tsBlock.Close)
-	cfgBytes, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".ger", "config.json"))
-	_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), ".ger", "config.json"), []byte(strings.Replace(string(cfgBytes), srv2b.URL, tsBlock.URL, 1)), 0o600)
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(20*time.Millisecond, cancel)
+	cov100PointConfigAt(t, tsBlock.URL)
 	var errb strings.Builder
 	env := &Env{Stdin: strings.NewReader(""), Stdout: &strings.Builder{}, Stderr: &errb, Sleep: func(context.Context, time.Duration) error { return nil }}
 	if code := Execute(ctx, []string{"submit", "12345"}, env); code != apperr.ExitInterrupted {
 		t.Fatalf("canceled submit exit = %d stderr=%q", code, errb.String())
 	}
-
-	setupTestServer(t)
 
 	srv4, _ := setupTestServer(t)
 	tr := true
@@ -284,7 +289,7 @@ func TestCov100ActionsDraftsCatCommentReview(t *testing.T) {
 	runCLI(t, "", "", "cat", "src/cache.go", "-c", "12345", "--parent", "1", "--xml").wantOut(t, "<parent>1</parent>")
 
 	srv6, _ := setupTestServer(t)
-	runCLI(t, "", "", "drafts", "add", "12345", "--file", "main.go", "--line", "3", "-m", "line draft")
+	runCLI(t, "", "", "drafts", "add", "12345", "--file", "main.go", "--line", "3", "-m", "line draft").wantCode(t, 0)
 	runCLI(t, "", "", "drafts", "add", "12345", "--file", "main.go", "--unresolved=false", "-m", "resolved draft", "--json").wantCode(t, 0)
 	srv6.StatusHooks["/revisions/"] = http.StatusInternalServerError
 	runCLI(t, "", "", "drafts", "add", "12345", "--file", "main.go", "-m", "fail").wantCode(t, apperr.ExitNetwork)
@@ -563,10 +568,7 @@ func TestCov100GitOpenAndDiff(t *testing.T) {
 		r.srv.Server.Config.Handler.ServeHTTP(w, req)
 	}))
 	t.Cleanup(ts.Close)
-	gerDir := filepath.Join(os.Getenv("HOME"), ".ger")
-	cfg, _ := os.ReadFile(filepath.Join(gerDir, "config.json"))
-	cfg = []byte(strings.Replace(string(cfg), r.srv.URL, ts.URL, 1))
-	_ = os.WriteFile(filepath.Join(gerDir, "config.json"), cfg, 0o600)
+	cov100PointConfigAt(t, ts.URL)
 	runCLI(t, r.clone, "", "checkout", "12345").wantCode(t, 0)
 
 	r2 := covGTNewRepo(t, true)
@@ -581,16 +583,6 @@ func TestCov100GitOpenAndDiff(t *testing.T) {
 	r4 := covGTNewRepo(t, true)
 	r4.srv.Changes["12345"].Branch = "-evil"
 	runCLI(t, r4.clone, "", "checkout", "12345").wantCode(t, 64)
-
-	for _, n := range []int{-1, 0, 1, 12345, math.MinInt, math.MaxInt} {
-		bn := fmt.Sprintf("review/%d", n)
-		if err := git.ValidateGitSafe(bn, "branch name"); err != nil {
-			rBn := covGTNewRepo(t, true)
-			rBn.srv.Changes["12345"].Number = n
-			runCLI(t, rBn.clone, "", "checkout", "12345").wantCode(t, 64)
-			break
-		}
-	}
 
 	r5 := covGTNewRepo(t, true)
 	r5.setOrigin(r5.bare)
@@ -678,45 +670,34 @@ exec %q "$@"
 	bad := runCLI(t, t.TempDir(), "", "open", "12345")
 	bad.wantCode(t, apperr.ExitInternal)
 
-	srvD, _ := setupTestServer(t)
-	names := make([]string, 0, 12)
-	for i := range 12 {
-		names = append(names, fmt.Sprintf("docs/extra%02d.md", i))
-	}
-	cov100AddDiffBaseFiles(srvD, names...)
-
 	srvSlow, _ := setupTestServer(t)
-	slowNames := make([]string, 0, 8)
-	for i := range 8 {
+	slowNames := make([]string, 0, 10)
+	for i := range 10 {
 		slowNames = append(slowNames, fmt.Sprintf("docs/slow%02d.md", i))
 	}
 	cov100AddDiffBaseFiles(srvSlow, slowNames...)
-	block := make(chan struct{})
+	ctxSlow, cancelSlow := context.WithCancel(context.Background())
+	t.Cleanup(cancelSlow)
+	var inFlight atomic.Int32
 	tsSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/files/") && strings.Contains(req.URL.Path, "/diff") {
-			select {
-			case <-req.Context().Done():
-				return
-			case <-block:
-				return
+			if inFlight.Add(1) == 8 {
+				cancelSlow()
 			}
+			<-req.Context().Done()
+			return
 		}
 		srvSlow.Server.Config.Handler.ServeHTTP(w, req)
 	}))
 	t.Cleanup(tsSlow.Close)
 	cov100PointConfigAt(t, tsSlow.URL)
-	ctxSlow, cancelSlow := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Execute(ctxSlow, []string{"diff", "12345", "--base", "2"}, &Env{
-			Stdin: strings.NewReader(""), Stdout: &strings.Builder{}, Stderr: &strings.Builder{},
-		})
-	}()
-	time.Sleep(40 * time.Millisecond)
-	cancelSlow()
-	close(block)
-	<-done
+	var slowErr strings.Builder
+	code := Execute(ctxSlow, []string{"diff", "12345", "--base", "2"}, &Env{
+		Stdin: strings.NewReader(""), Stdout: &strings.Builder{}, Stderr: &slowErr,
+	})
+	if code != apperr.ExitInterrupted {
+		t.Fatalf("canceled diff --base exit = %d, want %d; stderr=%q", code, apperr.ExitInterrupted, slowErr.String())
+	}
 }
 
 func TestCov100MoreGaps(t *testing.T) {

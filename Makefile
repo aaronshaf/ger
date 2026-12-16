@@ -26,8 +26,9 @@ cover:
 	@trap 'rm -f coverage.out' EXIT; \
 	go test -count=1 -coverprofile=coverage.out $(PROD_PKGS) && \
 	total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}') && \
-	echo "Total statement coverage: $${total}% (minimum: $(MIN_COV)%)" && \
-	awk -v t="$$total" -v m="$(MIN_COV)" 'BEGIN { if (t+0 < m+0) { printf "FAIL: coverage %.1f%% < %.1f%%\n", t, m; exit 1 } }'
+	uncovered=$$(awk 'NR>1 && $$3==0 {u+=$$2} END {print u+0}' coverage.out) && \
+	echo "Total statement coverage: $${total}% (minimum: $(MIN_COV)%, uncovered statements: $${uncovered})" && \
+	awk -v t="$$total" -v m="$(MIN_COV)" -v u="$$uncovered" 'BEGIN { if (t+0 < m+0) { printf "FAIL: coverage %.1f%% < %.1f%%\n", t, m; exit 1 } if (m+0 >= 100.0 && u+0 > 0) { printf "FAIL: %d uncovered statement(s) remain under 100.0%% gate\n", u; exit 1 } }'
 
 fuzz:
 	go test -run='^$$' -fuzz=FuzzValidateHost -fuzztime=$(FUZZ_TIME) ./internal/config

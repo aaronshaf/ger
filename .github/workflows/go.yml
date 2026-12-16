@@ -32,8 +32,9 @@ jobs:
         run: |
           grep -v -E '^github\.com/aaronshaf/ger/internal/fakegerrit/' coverage.out > coverage-prod.out
           total=$(go tool cover -func=coverage-prod.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
-          echo "Total statement coverage: ${total}%"
-          awk -v t="$total" 'BEGIN { if (t+0 < 100.0) { printf "Coverage %.1f%% is below 100.0%%\n", t; exit 1 } }'
+          uncovered=$(awk 'NR>1 && $3==0 {u+=$2} END {print u+0}' coverage-prod.out)
+          echo "Total statement coverage: ${total}% (uncovered statements: ${uncovered})"
+          awk -v t="$total" -v u="$uncovered" 'BEGIN { if (t+0 < 100.0 || u+0 > 0) { printf "Coverage %.1f%% with %d uncovered statement(s) fails 100.0%% gate\n", t, u; exit 1 } }'
       - name: Fuzz smoke test
         run: make fuzz FUZZ_TIME=1s
       - name: Cross-compile binaries and Windows test packages

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,7 +160,6 @@ func TestCov100AdminReadProjectHelpers(t *testing.T) {
 	if !strings.Contains(buf.String(), "[]") {
 		t.Fatalf("emitListResult JSON nil items: %q", buf.String())
 	}
-	buf.Reset()
 	buf.Reset()
 	emitListResult(env, false, true, "project_list_result", "items", nil)
 	if !strings.Contains(buf.String(), "<count>0</count>") {
@@ -615,34 +616,40 @@ func TestCov100AdminReadRevisionsAndRelated(t *testing.T) {
 		covA100OK(t, runCLI(t, t.TempDir(), "", "related", "12345"))
 	})
 	t.Run("related canceled after submitted-together request", func(t *testing.T) {
-		srv, _ := setupTestServer(t)
+		setupTestServer(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 
-		var mu sync.Mutex
-		served := 0
+		var closedCount atomic.Int32
 		ready := make(chan struct{})
-		covA100Proxy(t, srv, func(w http.ResponseWriter, r *http.Request, fwd http.Handler) bool {
-			if strings.HasSuffix(r.URL.Path, "/submitted_together") {
-				select {
-				case <-ready:
-				case <-time.After(5 * time.Second):
+		origNewClient := newGerritClient
+		t.Cleanup(func() { newGerritClient = origNewClient })
+		newGerritClient = func(cfg *config.Config, ua string) (*gerrit.Client, error) {
+			rt := covA100RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/submitted_together") {
+					select {
+					case <-ready:
+					case <-time.After(5 * time.Second):
+					}
+					cancel()
+					return nil, context.Canceled
 				}
-				// Let the client finish reading the first two responses before canceling.
-				time.Sleep(100 * time.Millisecond)
-				cancel()
-				http.Error(w, "canceled", http.StatusInternalServerError)
-				return true
-			}
-			fwd.ServeHTTP(w, r)
-			mu.Lock()
-			served++
-			if served == 2 {
-				close(ready)
-			}
-			mu.Unlock()
-			return true
-		})
+				resp, err := http.DefaultTransport.RoundTrip(req)
+				if err != nil {
+					return nil, err
+				}
+				resp.Body = &covA100NotifyCloseBody{
+					ReadCloser: resp.Body,
+					onClose: func() {
+						if closedCount.Add(1) == 2 {
+							close(ready)
+						}
+					},
+				}
+				return resp, nil
+			})
+			return gerrit.NewClientWith(cfg.NormalizedHost(), cfg.AuthHeader(), rt), nil
+		}
 
 		var out, errb bytes.Buffer
 		env := &Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, Sleep: func(context.Context, time.Duration) error { return nil }}
@@ -650,6 +657,33 @@ func TestCov100AdminReadRevisionsAndRelated(t *testing.T) {
 			t.Fatalf("related succeeded after cancellation\nstdout:\n%s\nstderr:\n%s", out.String(), errb.String())
 		}
 	})
+}
+
+type covA100RoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f covA100RoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type covA100NotifyCloseBody struct {
+	io.ReadCloser
+	once    sync.Once
+	onClose func()
+}
+
+func (b *covA100NotifyCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(b.onClose)
+	return err
+}
+
+type covA100TriggerReader struct {
+	r      io.Reader
+	once   sync.Once
+	onRead func()
+}
+
+func (tr *covA100TriggerReader) Read(p []byte) (int, error) {
+	tr.once.Do(tr.onRead)
+	return tr.r.Read(p)
 }
 
 func TestCov100AdminReadTreeErrors(t *testing.T) {
@@ -780,7 +814,6 @@ func TestCov100AdminReadCI(t *testing.T) {
 	t.Run("retrigger prompt cannot save config", func(t *testing.T) {
 		srv, _ := setupTestServer(t)
 		cfgDir := t.TempDir()
-		t.Setenv("GER_CONFIG_DIR", cfgDir)
 		b, err := json.Marshal(map[string]string{"host": srv.URL, "username": "alice", "password": "pw"})
 		if err != nil {
 			t.Fatal(err)
@@ -788,11 +821,27 @@ func TestCov100AdminReadCI(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(cfgDir, 0o500); err != nil {
+		t.Setenv("GER_CONFIG_DIR", cfgDir)
+		notADir := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(notADir, []byte("file"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(cfgDir, 0o700) })
-		covA100Fail(t, runCLI(t, t.TempDir(), "recheck\n", "retrigger", "12345"), "")
+		var out, errb bytes.Buffer
+		env := &Env{
+			Stdin: &covA100TriggerReader{
+				r: strings.NewReader("recheck\n"),
+				onRead: func() {
+					t.Setenv("GER_CONFIG_DIR", notADir)
+				},
+			},
+			Stdout: &out,
+			Stderr: &errb,
+			Sleep:  func(context.Context, time.Duration) error { return nil },
+		}
+		code := Execute(context.Background(), []string{"retrigger", "12345"}, env)
+		if code == 0 || !strings.Contains(errb.String(), "Failed to create config directory") {
+			t.Fatalf("expected config write failure, got code=%d stderr=%q", code, errb.String())
+		}
 	})
 
 	t.Run("extract-url outside repo without change id", func(t *testing.T) {
