@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -981,5 +982,76 @@ func TestReviewHardeningRegressions(t *testing.T) {
 	}
 	if _, ok := byName["gerrit_files"].spec.OutputSchema.Properties["current_patchset"]; !ok {
 		t.Fatal("gerrit_files.outputSchema missing current_patchset")
+	}
+
+	// 6. Lightweight subscription polling uses --meta-only for change and --no-context for comments.
+	if got := (resourceRef{kind: "change", changeID: "42"}).pollCLIArgs(); !slices.Equal(got, []string{"show", "--meta-only", "--json", "--", "42"}) {
+		t.Fatalf("change pollCLIArgs = %v", got)
+	}
+	if got := (resourceRef{kind: "comments", changeID: "42"}).pollCLIArgs(); !slices.Equal(got, []string{"comments", "--no-context", "--json", "--", "42"}) {
+		t.Fatalf("comments pollCLIArgs = %v", got)
+	}
+	if got := (resourceRef{kind: "profiles"}).pollCLIArgs(); !slices.Equal(got, []string{"profiles", "--json"}) {
+		t.Fatalf("profiles pollCLIArgs = %v", got)
+	}
+
+	// 7. Subscription cap (max 16): fast path and concurrent post-fetch race path.
+	sCap := NewServer("1", fixedRunner(`{"status":"success"}`, "", 0))
+	for i := 0; i < maxSubscriptions; i++ {
+		sCap.subs[fmt.Sprintf("gerrit://changes/%d", i+1)] = "h"
+	}
+	if resp := sCap.handleSubscribe(context.Background(), json.RawMessage("1"), json.RawMessage(`{"uri":"gerrit://changes/999"}`)); resp.Error == nil || resp.Error.Code != codeInvalidParams {
+		t.Fatalf("expected fast-path subscription limit error, got %+v", resp)
+	}
+	// Concurrent race: limit fills up while readResource is in flight.
+	sRace := NewServer("1", func(context.Context, []string, string, string, string) (string, string, int) {
+		return `{"status":"success"}`, "", 0
+	})
+	var filled bool
+	sRace.run = func(context.Context, []string, string, string, string) (string, string, int) {
+		if !filled {
+			filled = true
+			sRace.mu.Lock()
+			for i := 0; i < maxSubscriptions; i++ {
+				sRace.subs[fmt.Sprintf("gerrit://changes/%d", i+100)] = "h"
+			}
+			sRace.mu.Unlock()
+		}
+		return `{"status":"success"}`, "", 0
+	}
+	if resp := sRace.handleSubscribe(context.Background(), json.RawMessage("2"), json.RawMessage(`{"uri":"gerrit://changes/999"}`)); resp.Error == nil || resp.Error.Code != codeInvalidParams {
+		t.Fatalf("expected post-fetch subscription limit error, got %+v", resp)
+	}
+
+	// 8. pollSubscriptions reports false when empty, true when ANY resource fails (even if a local resource succeeds), false on recovery.
+	sEmpty := NewServer("1", fixedRunner("", "boom", 1))
+	if sEmpty.pollSubscriptions(context.Background()) {
+		t.Fatal("empty subs should not report failure")
+	}
+	sMixed := NewServer("1", fixedRunner("", "429 Too Many Requests", 1))
+	sMixed.subs["gerrit://schema/types.d.ts"] = "old"
+	sMixed.subs["gerrit://changes/42"] = "old"
+	if !sMixed.pollSubscriptions(context.Background()) {
+		t.Fatal("co-subscribed local resource must not mask remote Gerrit poll failure")
+	}
+	var watchStep atomic.Int32
+	wCtx, wCancel := context.WithCancel(context.Background())
+	defer wCancel()
+	sWatch := NewServer("1", func(context.Context, []string, string, string, string) (string, string, int) {
+		switch watchStep.Add(1) {
+		case 1:
+			return "", "429 Too Many Requests", 1
+		default:
+			wCancel()
+			return `{"status":"success"}`, "", 0
+		}
+	}, WithPollInterval(time.Millisecond))
+	sWatch.subs["gerrit://mine"] = "old"
+	watchDone := make(chan struct{})
+	go sWatch.watch(wCtx, watchDone)
+	select {
+	case <-watchDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not exit after backoff + recovery")
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"github.com/aaronshaf/ger/internal/mcp"
 )
 
+const minCLIPollInterval = 5 * time.Second
+
 func newMCPCmd(env *Env) *cobra.Command {
 	var readOnly bool
 	var pollInterval time.Duration
@@ -20,8 +22,8 @@ func newMCPCmd(env *Env) *cobra.Command {
 		Short: "Run a stdio Model Context Protocol (MCP) server for AI agents",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("poll-interval") && pollInterval <= 0 {
-				return apperr.New(apperr.KindUsage, "--poll-interval must be positive")
+			if cmd.Flags().Changed("poll-interval") && pollInterval < minCLIPollInterval {
+				return apperr.New(apperr.KindUsage, "--poll-interval must be at least %s to avoid overloading Gerrit", minCLIPollInterval)
 			}
 			runner := func(ctx context.Context, args []string, stdin, workDir, profile string) (string, string, int) {
 				var outBuf, errBuf bytes.Buffer
@@ -64,6 +66,6 @@ func newMCPCmd(env *Env) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&readOnly, "read-only", false, "Expose only read-only MCP tools and reject mutating tool calls")
-	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 15*time.Second, "Polling interval for MCP resource subscriptions and event streams")
+	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 30*time.Second, "Polling interval for MCP resource subscriptions and event streams (minimum 5s)")
 	return cmd
 }

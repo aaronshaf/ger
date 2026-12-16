@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	defaultEventPollInterval = 15 * time.Second
+	defaultEventPollInterval = 30 * time.Second
 	maxSeenCommentIDs        = 500
 	cursorVersion            = 1
 	codeEventResourceError   = -32002
@@ -288,6 +288,7 @@ func (e *eventEngine) Stream(
 	includeInitial := params.IncludeInitial
 	totalEmitted := 0
 	polls := 0
+	failures := 0
 	truncated := false
 
 	for {
@@ -303,35 +304,47 @@ func (e *eventEngine) Stream(
 		rawPoll, _ := json.Marshal(pollReq)
 		res, rpcErr := e.Poll(ctx, rawPoll)
 		if rpcErr != nil {
-			return eventsStreamResult{}, rpcErr
-		}
-
-		for _, ev := range res.Events {
-			if emit != nil {
-				if err := emit(ev); err != nil {
-					return eventsStreamResult{}, &rpcError{Code: codeEventResourceError, Message: err.Error()}
+			if polls == 0 || rpcErr.Code != codeEventResourceError {
+				return eventsStreamResult{}, rpcErr
+			}
+			failures++
+			polls++
+			if params.MaxPolls > 0 && polls >= params.MaxPolls {
+				return eventsStreamResult{
+					Cursor:     cursor,
+					EventCount: totalEmitted,
+					Truncated:  truncated,
+				}, nil
+			}
+		} else {
+			failures = 0
+			for _, ev := range res.Events {
+				if emit != nil {
+					if err := emit(ev); err != nil {
+						return eventsStreamResult{}, &rpcError{Code: codeEventResourceError, Message: err.Error()}
+					}
+				}
+				totalEmitted++
+				if progress != nil {
+					progress(totalEmitted, fmt.Sprintf("emitted %s (%s)", ev.Name, ev.EventID))
 				}
 			}
-			totalEmitted++
-			if progress != nil {
-				progress(totalEmitted, fmt.Sprintf("emitted %s (%s)", ev.Name, ev.EventID))
+
+			polls++
+			cursor = res.Cursor
+			truncated = res.Truncated
+			includeInitial = false
+
+			if (params.MaxEvents > 0 && totalEmitted >= params.MaxEvents) || (params.MaxPolls > 0 && polls >= params.MaxPolls) {
+				return eventsStreamResult{
+					Cursor:     cursor,
+					EventCount: totalEmitted,
+					Truncated:  truncated,
+				}, nil
 			}
 		}
 
-		polls++
-		cursor = res.Cursor
-		truncated = res.Truncated
-		includeInitial = false
-
-		if (params.MaxEvents > 0 && totalEmitted >= params.MaxEvents) || (params.MaxPolls > 0 && polls >= params.MaxPolls) {
-			return eventsStreamResult{
-				Cursor:     cursor,
-				EventCount: totalEmitted,
-				Truncated:  truncated,
-			}, nil
-		}
-
-		timer := time.NewTimer(e.pollInterval)
+		timer := time.NewTimer(backoffInterval(e.pollInterval, failures))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -373,7 +386,7 @@ func (e *eventEngine) pollChangeUpdated(ctx context.Context, params eventsPollPa
 		return eventsPollResult{}, &rpcError{Code: codeInvalidParams, Message: "Invalid arguments: " + err.Error()}
 	}
 
-	cliArgs := appendOptionalChangeID([]string{"show", "--no-diff", "--json"}, args.ChangeID)
+	cliArgs := appendOptionalChangeID([]string{"show", "--meta-only", "--json"}, args.ChangeID)
 	stdout, stderr, exitCode := e.run(ctx, cliArgs, "", args.WorkDir, args.Profile)
 	if exitCode != 0 {
 		return eventsPollResult{}, &rpcError{Code: codeEventResourceError, Message: bestErrorText(stdout, stderr, exitCode)}
@@ -487,7 +500,7 @@ func (e *eventEngine) pollCommentCreated(ctx context.Context, params eventsPollP
 	if args.Robot {
 		cliArgs = append(cliArgs, "--robot")
 	}
-	cliArgs = append(cliArgs, "--json")
+	cliArgs = append(cliArgs, "--no-context", "--json")
 	cliArgs = appendOptionalChangeID(cliArgs, args.ChangeID)
 
 	stdout, stderr, exitCode := e.run(ctx, cliArgs, "", args.WorkDir, args.Profile)

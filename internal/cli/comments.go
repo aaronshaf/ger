@@ -175,6 +175,7 @@ func newCommentsCmd(env *Env) *cobra.Command {
 		current    bool
 		robot      bool
 		ported     bool
+		noContext  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "comments [change-id]",
@@ -293,7 +294,15 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 			if ported {
 				forcedRev = portedRev
 			}
-			withCtx := fetchCommentsWithContextAt(cmd.Context(), client, changeID, comments, forcedRev)
+			var withCtx []output.CommentWithContext
+			if noContext {
+				withCtx = make([]output.CommentWithContext, len(comments))
+				for i, c := range comments {
+					withCtx[i] = output.CommentWithContext{Comment: c}
+				}
+			} else {
+				withCtx = fetchCommentsWithContextAt(cmd.Context(), client, changeID, comments, forcedRev)
+			}
 			for i := range withCtx {
 				if id := withCtx[i].Comment.ID; id != "" {
 					if u, ok := threadUnresolved[id]; ok {
@@ -338,6 +347,7 @@ Auto-detects Change-Id from HEAD commit when change-id is omitted.`,
 	cmd.Flags().BoolVar(&current, "current", false, "Show only comments on the current patchset")
 	cmd.Flags().BoolVar(&robot, "robot", false, "Include robot/CI comments")
 	cmd.Flags().BoolVar(&ported, "ported", false, "Fetch comments ported to the target revision via Gerrit's ported_comments API")
+	cmd.Flags().BoolVar(&noContext, "no-context", false, "Skip per-file diff context fetches (lightweight polling)")
 	setXMLTag(cmd, "comments_result")
 	return cmd
 }

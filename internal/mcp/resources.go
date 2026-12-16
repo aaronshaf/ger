@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -157,8 +158,28 @@ func (r resourceRef) cliArgs() []string {
 	return args
 }
 
+// pollCLIArgs returns a lightweight 1-HTTP-request ger invocation for subscription polling.
+func (r resourceRef) pollCLIArgs() []string {
+	switch r.kind {
+	case "change":
+		return appendOptionalChangeID([]string{"show", "--meta-only", "--json"}, r.changeID)
+	case "comments":
+		return appendOptionalChangeID([]string{"comments", "--no-context", "--json"}, r.changeID)
+	default:
+		return r.cliArgs()
+	}
+}
+
 // readResource returns a resource's content. A *rpcError with -32602 means the URI is invalid; -32002 means ger failed.
 func (s *Server) readResource(ctx context.Context, uri string) (resourceContent, *rpcError) {
+	return s.fetchResource(ctx, uri, false)
+}
+
+func (s *Server) pollResource(ctx context.Context, uri string) (resourceContent, *rpcError) {
+	return s.fetchResource(ctx, uri, true)
+}
+
+func (s *Server) fetchResource(ctx context.Context, uri string, lightweight bool) (resourceContent, *rpcError) {
 	ref, bad := parseResourceURI(uri)
 	if bad != nil {
 		return resourceContent{}, bad
@@ -169,7 +190,11 @@ func (s *Server) readResource(ctx context.Context, uri string) (resourceContent,
 	case "tools":
 		return resourceContent{mime: mimeJSON, text: GenerateToolCatalogJSON(s.activeSpecs(), s.events.List().EventTypes...)}, nil
 	}
-	stdout, stderr, exitCode := s.safeRun(ctx, ref.cliArgs(), "", "", ref.profile)
+	args := ref.cliArgs()
+	if lightweight {
+		args = ref.pollCLIArgs()
+	}
+	stdout, stderr, exitCode := s.safeRun(ctx, args, "", "", ref.profile)
 	if exitCode != 0 {
 		return resourceContent{}, &rpcError{Code: codeResourceFailure, Message: bestErrorText(stdout, stderr, exitCode)}
 	}
@@ -203,7 +228,14 @@ func (s *Server) handleSubscribe(ctx context.Context, id, rawParams json.RawMess
 	if err := json.Unmarshal(rawParams, &p); err != nil {
 		return errorResponse(id, codeInvalidParams, "Invalid params: "+err.Error())
 	}
-	content, rerr := s.readResource(ctx, p.URI)
+	s.mu.Lock()
+	_, exists := s.subs[p.URI]
+	atLimit := !exists && len(s.subs) >= maxSubscriptions
+	s.mu.Unlock()
+	if atLimit {
+		return errorResponse(id, codeInvalidParams, fmt.Sprintf("subscription limit reached (max %d)", maxSubscriptions))
+	}
+	content, rerr := s.pollResource(ctx, p.URI)
 	if rerr != nil {
 		return errorResponse(id, rerr.Code, rerr.Message)
 	}
@@ -211,6 +243,10 @@ func (s *Server) handleSubscribe(ctx context.Context, id, rawParams json.RawMess
 		return errorResponse(id, codeResourceFailure, ctx.Err().Error())
 	}
 	s.mu.Lock()
+	if _, exists := s.subs[p.URI]; !exists && len(s.subs) >= maxSubscriptions {
+		s.mu.Unlock()
+		return errorResponse(id, codeInvalidParams, fmt.Sprintf("subscription limit reached (max %d)", maxSubscriptions))
+	}
 	s.subs[p.URI] = hashText(content.text)
 	s.startWatcherLocked()
 	s.mu.Unlock()
@@ -243,25 +279,35 @@ func (s *Server) startWatcherLocked() {
 
 func (s *Server) watch(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
-	ticker := time.NewTicker(s.pollInterval)
-	defer ticker.Stop()
+	failures := 0
 	for {
+		timer := time.NewTimer(backoffInterval(s.pollInterval, failures))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			s.pollSubscriptions(ctx)
+		case <-timer.C:
+			if s.pollSubscriptions(ctx) {
+				failures++
+			} else {
+				failures = 0
+			}
 		}
 	}
 }
 
-func (s *Server) pollSubscriptions(ctx context.Context) {
+// pollSubscriptions checks all subscribed URIs using lightweight polling and
+// reports true if any subscription poll failed (so local resources like
+// gerrit://profiles cannot mask remote Gerrit 429/5xx backoff).
+func (s *Server) pollSubscriptions(ctx context.Context) bool {
 	s.mu.Lock()
 	uris := sortedKeys(s.subs)
 	s.mu.Unlock()
+	hadFailure := false
 	for _, uri := range uris {
-		content, rerr := s.readResource(ctx, uri)
+		content, rerr := s.pollResource(ctx, uri)
 		if rerr != nil {
+			hadFailure = true
 			continue
 		}
 		h := hashText(content.text)
@@ -276,6 +322,7 @@ func (s *Server) pollSubscriptions(ctx context.Context) {
 			s.notify("notifications/resources/updated", map[string]string{"uri": uri})
 		}
 	}
+	return hadFailure
 }
 
 func hashText(text string) string {

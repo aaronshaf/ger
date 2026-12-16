@@ -56,7 +56,7 @@ Run `ger status` to confirm the connection and `ger doctor` to check auth, activ
 
 Flags:
 - `--read-only`: expose only read-only tools in `tools/list` and reject mutating `tools/call` requests (pass `"args": ["mcp", "--read-only"]` for read-only agents).
-- `--poll-interval <duration>`: polling interval for resource subscriptions (`resources/subscribe`) and `events/stream` (default `15s`).
+- `--poll-interval <duration>`: polling interval for resource subscriptions (`resources/subscribe`) and `events/stream` (default `30s`, minimum `5s`). Idle `ger mcp` performs zero background polling; active subscriptions (max 16) and streams (max 4) use 1-HTTP-request lightweight checks (`--meta-only` / `--no-context`) with exponential backoff up to `5m` on errors.
 
 Capabilities:
 - **11 typed, Code Mode–ready tools:** `gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, `gerrit_api`, and `gerrit_profiles`. Every tool includes MCP tool annotations, a JSON `outputSchema`, and `structuredContent`.

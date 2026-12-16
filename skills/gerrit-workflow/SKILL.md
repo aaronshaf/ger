@@ -286,7 +286,7 @@ ger --profile aosp mine                    # override per invocation (or set GER
 
 When `--profile` and `GER_PROFILE` are unset inside a git repo, `ger` automatically matches your git remote hostname against configured profiles.
 
-For native MCP clients, `ger mcp [--read-only] [--poll-interval 15s]` runs a built-in stdio JSON-RPC 2.0 MCP server (protocol versions `2024-11-05` through `2026-07-28`):
+For native MCP clients, `ger mcp [--read-only] [--poll-interval 30s]` runs a built-in stdio JSON-RPC 2.0 MCP server (protocol versions `2024-11-05` through `2026-07-28`; minimum `--poll-interval 5s`, zero idle polling, lightweight 1-request polling with exponential backoff, max 16 subscriptions / 4 concurrent streams):
 
 - **11 typed tools** (`gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, `gerrit_api`, `gerrit_profiles`): each supports optional `profile` and `work_dir` arguments and provides `outputSchema` + `structuredContent`. Use `--read-only` to hide and block write tools.
 - **Code Mode declarations:** Read `gerrit://schema/types.d.ts` for `declare namespace gerrit` TypeScript interfaces/functions or `gerrit://schema/tools.json` for the JSON tool and event catalog.

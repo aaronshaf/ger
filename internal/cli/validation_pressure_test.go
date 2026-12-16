@@ -117,7 +117,7 @@ func TestCredentialNonLeakageAudit(t *testing.T) {
 		}
 		clone := r.Clone(r.Context())
 		clone.SetBasicAuth(fakegerrit.Username, fakegerrit.Password)
-		backend.Server.Config.Handler.ServeHTTP(w, clone)
+		backend.Config.Handler.ServeHTTP(w, clone)
 	}))
 	defer proxy.Close()
 

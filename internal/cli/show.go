@@ -41,7 +41,7 @@ type showData struct {
 }
 
 func newShowCmd(env *Env) *cobra.Command {
-	var jsonOut, xmlOut, noDiff bool
+	var jsonOut, xmlOut, noDiff, metaOnly bool
 	var patchset int
 	cmd := &cobra.Command{
 		Use:   "show [change-id]",
@@ -82,16 +82,19 @@ func newShowCmd(env *Env) *cobra.Command {
 			)
 
 			var wg sync.WaitGroup
-			wg.Add(2)
+			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				ch, chErr = client.GetChangeDetail(cmd.Context(), changeID)
 			}()
-			go func() {
-				defer wg.Done()
-				byPath, commentErr = client.GetAllComments(cmd.Context(), changeID)
-			}()
-			if !noDiff {
+			if !metaOnly {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					byPath, commentErr = client.GetAllComments(cmd.Context(), changeID)
+				}()
+			}
+			if !noDiff && !metaOnly {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -110,20 +113,23 @@ func newShowCmd(env *Env) *cobra.Command {
 				return commentErr
 			}
 
-			comments := gerrit.FlattenComments(byPath)
-			sort.SliceStable(comments, func(i, j int) bool {
-				return comments[i].Updated < comments[j].Updated
-			})
+			var withCtx []output.CommentWithContext
+			if !metaOnly {
+				comments := gerrit.FlattenComments(byPath)
+				sort.SliceStable(comments, func(i, j int) bool {
+					return comments[i].Updated < comments[j].Updated
+				})
+				withCtx = fetchCommentsWithContext(cmd.Context(), client, changeID, comments)
+			}
 			messages := gerrit.FilterMeaningfulMessages(ch.Messages)
 			sort.SliceStable(messages, func(i, j int) bool {
 				return messages[i].Date < messages[j].Date
 			})
-			withCtx := fetchCommentsWithContext(cmd.Context(), client, changeID, comments)
 
 			data := showData{
 				ch:       ch,
 				diff:     diffStr,
-				showDiff: !noDiff,
+				showDiff: !noDiff && !metaOnly,
 				comments: withCtx,
 				messages: messages,
 			}
@@ -141,6 +147,7 @@ func newShowCmd(env *Env) *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "JSON output for programmatic consumption")
 	cmd.Flags().BoolVar(&xmlOut, "xml", false, "XML output for LLM consumption")
 	cmd.Flags().BoolVar(&noDiff, "no-diff", false, "Skip fetching and printing the diff")
+	cmd.Flags().BoolVar(&metaOnly, "meta-only", false, "Fetch only change detail metadata (1 HTTP request; skips diff and comments)")
 	cmd.Flags().IntVar(&patchset, "patchset", 0, "Patchset number whose diff to show (default: current)")
 	setXMLTag(cmd, "show_result")
 	return cmd

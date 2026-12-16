@@ -172,7 +172,7 @@ func TestPollChangeUpdatedLifecycleAndErrors(t *testing.T) {
 		t.Fatalf("expected non-null empty events array, got %s", string(rawJSON))
 	}
 	lastCall := calls[len(calls)-1]
-	if !reflect.DeepEqual(lastCall.args, []string{"show", "--no-diff", "--json", "--", "12345"}) ||
+	if !reflect.DeepEqual(lastCall.args, []string{"show", "--meta-only", "--json", "--", "12345"}) ||
 		lastCall.workDir != "/repo" || lastCall.profile != "work" {
 		t.Fatalf("unexpected CLI call: %+v", lastCall)
 	}
@@ -320,7 +320,7 @@ func TestPollCommentCreatedLifecycleAndCap(t *testing.T) {
 		t.Fatalf("unexpected baseline result: %+v", baseRes)
 	}
 	lastCall := calls[len(calls)-1]
-	if !reflect.DeepEqual(lastCall.args, []string{"comments", "--unresolved", "--robot", "--json", "--", "900"}) ||
+	if !reflect.DeepEqual(lastCall.args, []string{"comments", "--unresolved", "--robot", "--no-context", "--json", "--", "900"}) ||
 		lastCall.profile != "p" || lastCall.workDir != "/w" {
 		t.Fatalf("unexpected args: %+v", lastCall)
 	}
@@ -773,5 +773,80 @@ func TestServerEventsRPCAndStreaming(t *testing.T) {
 	streamReq := `{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"gerrit.comment.created","include_initial":true,"max_events":1}}` + "\n"
 	if err := srvFail.Serve(context.Background(), strings.NewReader(streamReq), errWriter{}); err == nil || err.Error() != "boom write" {
 		t.Fatalf("expected boom write from stream emit failure, got %v", err)
+	}
+
+	// 7. Stream backs off on transient background errors and recovers (or stops at max_polls).
+	var step atomic.Int32
+	flakyEng := newEventEngine(func(context.Context, []string, string, string, string) (string, string, int) {
+		switch step.Add(1) {
+		case 1:
+			return `{"change_id":"42","comments":[{"id":"c1","message":"first","updated":"2026-12-16 11:00:00"}]}`, "", 0
+		case 2:
+			return "", "429 Too Many Requests", 1
+		default:
+			return `{"change_id":"42","comments":[{"id":"c1","message":"first","updated":"2026-12-16 11:00:00"},{"id":"c2","message":"second","updated":"2026-12-16 11:05:00"}]}`, "", 0
+		}
+	}, time.Millisecond, fixedNow)
+	var recovered []eventOccurrence
+	recRes, rpcErr := flakyEng.Stream(
+		context.Background(),
+		json.RawMessage(`{"name":"gerrit.comment.created","max_polls":3}`),
+		func(ev eventOccurrence) error { recovered = append(recovered, ev); return nil },
+		nil,
+	)
+	if rpcErr != nil || recRes.EventCount != 1 || len(recovered) != 1 || recovered[0].Data["comment_id"] != "c2" {
+		t.Fatalf("expected recovery after transient 429: res=%+v err=%+v events=%+v", recRes, rpcErr, recovered)
+	}
+
+	// Transient error on final poll (max_polls reached while failing).
+	var step2 atomic.Int32
+	flakyEndEng := newEventEngine(func(context.Context, []string, string, string, string) (string, string, int) {
+		if step2.Add(1) == 1 {
+			return `{"change_id":"42","comments":[]}`, "", 0
+		}
+		return "", "503 Service Unavailable", 1
+	}, time.Millisecond, fixedNow)
+	endRes, rpcErr := flakyEndEng.Stream(context.Background(), json.RawMessage(`{"name":"gerrit.comment.created","max_polls":2}`), nil, nil)
+	if rpcErr != nil || endRes.EventCount != 0 || endRes.Cursor == "" {
+		t.Fatalf("expected graceful exit when max_polls reached during transient failure: res=%+v err=%+v", endRes, rpcErr)
+	}
+
+	// 8. backoffInterval caps at maxPollBackoff without shrinking base > maxPollBackoff.
+	if got := backoffInterval(time.Second, 0); got != time.Second {
+		t.Fatalf("backoff(0) = %v, want 1s", got)
+	}
+	if got := backoffInterval(time.Second, 2); got != 4*time.Second {
+		t.Fatalf("backoff(2) = %v, want 4s", got)
+	}
+	if got := backoffInterval(time.Minute, 10); got != maxPollBackoff {
+		t.Fatalf("backoff(10) = %v, want %v", got, maxPollBackoff)
+	}
+	if got := backoffInterval(10*time.Minute, 1); got != 10*time.Minute {
+		t.Fatalf("backoff(10m, 1) = %v, want 10m (must not speed up)", got)
+	}
+
+	// 9. Concurrent event stream limit (max 4) rejects 5th stream with -32602 and releases slot on exit.
+	srvCap := NewServer("1.5.0", func(ctx context.Context, _ []string, _, _, _ string) (string, string, int) {
+		return `{"change_id":"42","comments":[]}`, "", 0
+	}, WithPollInterval(time.Hour))
+	srvCap.mu.Lock()
+	srvCap.activeStreams = maxConcurrentStreams
+	srvCap.mu.Unlock()
+	capResp := srvCap.handleEventsStream(context.Background(), json.RawMessage("99"), json.RawMessage(`{"name":"gerrit.comment.created"}`), nil)
+	if capResp.Error == nil || capResp.Error.Code != codeInvalidParams || !strings.Contains(capResp.Error.Message, "limit reached") {
+		t.Fatalf("expected stream limit -32602, got %+v", capResp)
+	}
+	srvCap.mu.Lock()
+	srvCap.activeStreams = 0
+	srvCap.mu.Unlock()
+	okResp := srvCap.handleEventsStream(context.Background(), json.RawMessage("100"), json.RawMessage(`{"name":"gerrit.comment.created","max_polls":1}`), nil)
+	if okResp.Error != nil {
+		t.Fatalf("expected stream below limit to succeed, got %+v", okResp)
+	}
+	srvCap.mu.Lock()
+	rem := srvCap.activeStreams
+	srvCap.mu.Unlock()
+	if rem != 0 {
+		t.Fatalf("activeStreams = %d after exit, want 0", rem)
 	}
 }

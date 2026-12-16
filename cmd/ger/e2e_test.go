@@ -486,7 +486,7 @@ func TestE2EMCPServerStdio(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, binPath, "mcp", "--read-only", "--poll-interval", "20ms")
+	cmd := exec.CommandContext(ctx, binPath, "mcp", "--read-only", "--poll-interval", "5s")
 	cmd.Env = env
 
 	stdinPipe, err := cmd.StdinPipe()

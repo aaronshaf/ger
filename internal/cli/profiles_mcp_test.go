@@ -268,6 +268,23 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 
 	runCLI(t, "", "", "mcp", "--poll-interval", "0s").wantCode(t, apperr.ExitUsage)
 	runCLI(t, "", "", "mcp", "--poll-interval", "-1s").wantCode(t, apperr.ExitUsage)
+	runCLI(t, "", "", "mcp", "--poll-interval", "1s").wantCode(t, apperr.ExitUsage)
+
+	// Verify lightweight 1-HTTP-request polling flags (--meta-only on show, --no-context on comments).
+	beforeReqs := len(srv.GetRequests())
+	rMeta := runCLI(t, workDir, "", "show", "--meta-only", "--json", "12345")
+	rMeta.wantCode(t, apperr.ExitOK)
+	rMeta.wantOut(t, `"status": "success"`, `"comments": []`, `"diff": ""`)
+	if got := len(srv.GetRequests()) - beforeReqs; got != 1 {
+		t.Fatalf("show --meta-only made %d HTTP requests, want strictly 1", got)
+	}
+	beforeReqs = len(srv.GetRequests())
+	rNoCtx := runCLI(t, workDir, "", "comments", "--no-context", "--json", "12345")
+	rNoCtx.wantCode(t, apperr.ExitOK)
+	rNoCtx.wantOut(t, `"status": "success"`, `"comments":`)
+	if got := len(srv.GetRequests()) - beforeReqs; got != 1 {
+		t.Fatalf("comments --no-context made %d HTTP requests, want strictly 1 (no diff fan-out)", got)
+	}
 
 	fixedNow := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
 	pollReq := strings.Join([]string{
@@ -283,7 +300,7 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 		`{"jsonrpc":"2.0","id":18,"method":"logging/setLevel","params":{"level":"info"}}`,
 	}, "\n") + "\n"
 	var pollOut, pollErr bytes.Buffer
-	pollCode := Execute(context.Background(), []string{"mcp", "--poll-interval", "5ms"}, &Env{
+	pollCode := Execute(context.Background(), []string{"mcp", "--poll-interval", "5s"}, &Env{
 		Stdin:   strings.NewReader(pollReq),
 		Stdout:  &pollOut,
 		Stderr:  &pollErr,
@@ -292,7 +309,7 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 		Now:     func() time.Time { return fixedNow },
 	})
 	if pollCode != apperr.ExitOK {
-		t.Fatalf("mcp --poll-interval 5ms code = %d, stderr=%q", pollCode, pollErr.String())
+		t.Fatalf("mcp --poll-interval 5s code = %d, stderr=%q", pollCode, pollErr.String())
 	}
 	pollResp := parseRPCResponsesByID(t, pollOut.String())
 	for _, id := range []int{10, 11, 12, 13, 14, 15, 16, 17, 18} {

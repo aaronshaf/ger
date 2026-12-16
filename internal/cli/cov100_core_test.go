@@ -565,7 +565,7 @@ func TestCov100GitOpenAndDiff(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(ch)
 			return
 		}
-		r.srv.Server.Config.Handler.ServeHTTP(w, req)
+		r.srv.Config.Handler.ServeHTTP(w, req)
 	}))
 	t.Cleanup(ts.Close)
 	cov100PointConfigAt(t, ts.URL)
@@ -631,7 +631,7 @@ exec %q "$@"
 
 	inner := fakegerrit.New()
 	t.Cleanup(inner.Close)
-	tlsSrv := httptest.NewTLSServer(inner.Server.Config.Handler)
+	tlsSrv := httptest.NewTLSServer(inner.Config.Handler)
 	t.Cleanup(tlsSrv.Close)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -687,7 +687,7 @@ exec %q "$@"
 			<-req.Context().Done()
 			return
 		}
-		srvSlow.Server.Config.Handler.ServeHTTP(w, req)
+		srvSlow.Config.Handler.ServeHTTP(w, req)
 	}))
 	t.Cleanup(tsSlow.Close)
 	cov100PointConfigAt(t, tsSlow.URL)

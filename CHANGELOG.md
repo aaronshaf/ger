@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.1
+
+### Gerrit-Polite MCP Polling & Lint Cleanups
+
+- **1-HTTP-request event & subscription polling:** Added `ger show --meta-only` (skips patch/comments/diffs; strictly 1 `GetChangeDetail` request) and `ger comments --no-context` (skips per-file `GetFileDiff` fetches), and switched `gerrit.change.updated`, `gerrit.comment.created`, and `resources/subscribe` watchers to use them—eliminating `1+N` diff fan-out on every poll cycle.
+- **Server-protection guardrails:** Raised default `--poll-interval` to `30s`, enforced a `5s` CLI minimum floor, capped active `resources/subscribe` URIs (max 16) and concurrent `events/stream` requests (max 4), and added exponential backoff (up to `5m`) on consecutive transient poll errors in both `events/stream` and `resources/subscribe`.
+- **Lint cleanups:** Resolved all `golangci-lint` `gosec`, `staticcheck`, and `unused` findings.
+
 ## 1.5.0
 
 ### MCP Code Mode, Resources, Prompts & Events

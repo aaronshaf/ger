@@ -21,7 +21,10 @@ const (
 	jsonrpcVersion         = "2.0"
 	defaultProtocolVersion = "2025-06-18"
 	maxScannerBuffer       = 10 * 1024 * 1024
-	defaultPollInterval    = 15 * time.Second
+	defaultPollInterval    = 30 * time.Second
+	maxPollBackoff         = 5 * time.Minute
+	maxSubscriptions       = 16
+	maxConcurrentStreams   = 4
 
 	serverInstructions   = "Gerrit Code Review MCP server backed by ger. Omit change_id to auto-detect from HEAD's Change-Id footer in work_dir. Pass profile to target a named ~/.ger/config.json profile, or omit to auto-match by git remote. Use gerrit_api for any Gerrit REST endpoint not covered by a dedicated tool. For Code Mode, read the TypeScript declarations at gerrit://schema/types.d.ts and catalog at gerrit://schema/tools.json. Read or subscribe to gerrit:// resources for changes, diffs, comments, and profiles. Use MCP Events (events/list, events/poll, events/stream) for cursor-resilient change/comment/incoming updates. Workflow prompts: review-change, address-comments, summarize-change, triage-incoming."
 	readOnlyInstructions = " Read-only mode is on: only read tools are listed, and write tools are rejected."
@@ -86,11 +89,12 @@ type Server struct {
 	writeMu sync.Mutex
 	writer  io.Writer
 
-	mu       sync.Mutex
-	sess     *session
-	inFlight map[string]*inFlightReq
-	subs     map[string]string
-	logLevel string
+	mu            sync.Mutex
+	sess          *session
+	inFlight      map[string]*inFlightReq
+	subs          map[string]string
+	activeStreams int
+	logLevel      string
 }
 
 type session struct {
@@ -388,6 +392,20 @@ type toolDef struct {
 	build toolHandler
 }
 
+func backoffInterval(base time.Duration, failures int) time.Duration {
+	if failures <= 0 || base >= maxPollBackoff {
+		return base
+	}
+	d := base
+	for i := 0; i < failures; i++ {
+		if d >= maxPollBackoff/2 {
+			return maxPollBackoff
+		}
+		d *= 2
+	}
+	return d
+}
+
 func resultResponse(id json.RawMessage, result any) *rpcResponse {
 	return &rpcResponse{
 		JSONRPC: jsonrpcVersion,
@@ -538,6 +556,19 @@ func (s *Server) handleEventsPoll(ctx context.Context, id, rawParams json.RawMes
 }
 
 func (s *Server) handleEventsStream(ctx context.Context, id, rawParams, token json.RawMessage) *rpcResponse {
+	s.mu.Lock()
+	if s.activeStreams >= maxConcurrentStreams {
+		s.mu.Unlock()
+		return errorResponse(id, codeInvalidParams, fmt.Sprintf("concurrent event stream limit reached (max %d)", maxConcurrentStreams))
+	}
+	s.activeStreams++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.activeStreams--
+		s.mu.Unlock()
+	}()
+
 	emit := func(ev eventOccurrence) error {
 		if err := s.writeMsg(map[string]any{
 			"jsonrpc": jsonrpcVersion,
