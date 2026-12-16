@@ -193,6 +193,29 @@ type failingMCPReader struct{}
 
 func (failingMCPReader) Read([]byte) (int, error) { return 0, errors.New("stdin broken") }
 
+func parseRPCResponsesByID(t *testing.T, stdout string) map[int]map[string]any {
+	t.Helper()
+	byID := make(map[int]map[string]any)
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("invalid JSON-RPC line: %v\n%s", err, line)
+		}
+		if _, isNotif := m["method"].(string); isNotif {
+			continue
+		}
+		idVal, ok := m["id"].(float64)
+		if !ok {
+			continue
+		}
+		byID[int(idVal)] = m
+	}
+	return byID
+}
+
 func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 	srv, _ := setupTestServer(t)
 	if err := config.WriteProfile("alt", &config.Config{
@@ -216,33 +239,121 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 
 	r := runCLI(t, workDir, reqLines, "mcp")
 	r.wantCode(t, apperr.ExitOK)
-	outLines := strings.Split(strings.TrimSpace(r.stdout), "\n")
-	if len(outLines) != 6 {
-		t.Fatalf("expected 6 JSON-RPC response lines, got %d:\n%s", len(outLines), r.stdout)
-	}
-	for i, line := range outLines {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(line), &m); err != nil {
-			t.Fatalf("line %d invalid JSON-RPC: %v\n%s", i, err, line)
+	resp := parseRPCResponsesByID(t, r.stdout)
+	for _, id := range []int{1, 2, 3, 4, 5, 6} {
+		if resp[id] == nil {
+			t.Fatalf("missing JSON-RPC response id=%d in:\n%s", id, r.stdout)
 		}
 	}
-	if !strings.Contains(outLines[0], `"2025-06-18"`) {
-		t.Fatalf("unexpected initialize response: %s", outLines[0])
+	if !strings.Contains(mustJSONLine(t, resp[1]), `"2025-06-18"`) {
+		t.Fatalf("unexpected initialize response: %v", resp[1])
 	}
-	if !strings.Contains(outLines[1], `"gerrit_api"`) {
-		t.Fatalf("tools/list missing gerrit_api: %s", outLines[1])
+	if !strings.Contains(mustJSONLine(t, resp[2]), `"gerrit_api"`) {
+		t.Fatalf("tools/list missing gerrit_api: %v", resp[2])
 	}
-	if !strings.Contains(outLines[2], `"structuredContent"`) || !strings.Contains(outLines[2], `"isError":false`) {
-		t.Fatalf("expected successful structuredContent from gerrit_show: %s", outLines[2])
+	line3 := mustJSONLine(t, resp[3])
+	if !strings.Contains(line3, `"structuredContent"`) || !strings.Contains(line3, `"isError":false`) {
+		t.Fatalf("expected successful structuredContent from gerrit_show: %s", line3)
 	}
-	if !strings.Contains(outLines[3], `"isError":true`) {
-		t.Fatalf("expected isError:true for 404 change: %s", outLines[3])
+	if !strings.Contains(mustJSONLine(t, resp[4]), `"isError":true`) {
+		t.Fatalf("expected isError:true for 404 change: %v", resp[4])
 	}
-	if !strings.Contains(outLines[4], `"isError":false`) {
-		t.Fatalf("expected negation query -is:wip to succeed via -- separator: %s", outLines[4])
+	if !strings.Contains(mustJSONLine(t, resp[5]), `"isError":false`) {
+		t.Fatalf("expected negation query -is:wip to succeed via -- separator: %v", resp[5])
 	}
-	if strings.Contains(outLines[5], "no such file") || strings.Contains(outLines[5], "Failed to read") {
-		t.Fatalf("gerrit_api must not interpret @-prefixed body as local file path: %s", outLines[5])
+	line6 := mustJSONLine(t, resp[6])
+	if strings.Contains(line6, "no such file") || strings.Contains(line6, "Failed to read") {
+		t.Fatalf("gerrit_api must not interpret @-prefixed body as local file path: %s", line6)
+	}
+
+	runCLI(t, "", "", "mcp", "--poll-interval", "0s").wantCode(t, apperr.ExitUsage)
+	runCLI(t, "", "", "mcp", "--poll-interval", "-1s").wantCode(t, apperr.ExitUsage)
+
+	fixedNow := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	pollReq := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"gerrit://schema/types.d.ts"}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"resources/read","params":{"uri":"gerrit://schema/tools.json"}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"resources/read","params":{"uri":"gerrit://profiles"}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"prompts/list"}`,
+		`{"jsonrpc":"2.0","id":15,"method":"prompts/get","params":{"name":"review-change","arguments":{"change_id":"12345"}}}`,
+		`{"jsonrpc":"2.0","id":16,"method":"events/list"}`,
+		`{"jsonrpc":"2.0","id":17,"method":"events/poll","params":{"name":"gerrit.change.updated","include_initial":true,"arguments":{"change_id":"12345"}}}`,
+		`{"jsonrpc":"2.0","id":18,"method":"logging/setLevel","params":{"level":"info"}}`,
+	}, "\n") + "\n"
+	var pollOut, pollErr bytes.Buffer
+	pollCode := Execute(context.Background(), []string{"mcp", "--poll-interval", "5ms"}, &Env{
+		Stdin:   strings.NewReader(pollReq),
+		Stdout:  &pollOut,
+		Stderr:  &pollErr,
+		WorkDir: workDir,
+		Sleep:   func(context.Context, time.Duration) error { return nil },
+		Now:     func() time.Time { return fixedNow },
+	})
+	if pollCode != apperr.ExitOK {
+		t.Fatalf("mcp --poll-interval 5ms code = %d, stderr=%q", pollCode, pollErr.String())
+	}
+	pollResp := parseRPCResponsesByID(t, pollOut.String())
+	for _, id := range []int{10, 11, 12, 13, 14, 15, 16, 17, 18} {
+		if pollResp[id] == nil {
+			t.Fatalf("poll-interval test missing response id=%d in:\n%s", id, pollOut.String())
+		}
+	}
+	if !strings.Contains(mustJSONLine(t, pollResp[11]), "declare namespace gerrit") {
+		t.Fatalf("types.d.ts missing namespace: %v", pollResp[11])
+	}
+	toolsJSON := pollResp[12]["result"].(map[string]any)["contents"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(toolsJSON, `"eventTypes"`) || !strings.Contains(toolsJSON, `"gerrit_show"`) {
+		t.Fatalf("tools.json catalog unexpected: %.200s...", toolsJSON)
+	}
+	if pollResp[13]["error"] != nil {
+		t.Fatalf("gerrit://profiles read failed: %v", pollResp[13])
+	}
+	promptRes := pollResp[15]["result"].(map[string]any)
+	msgs := promptRes["messages"].([]any)
+	if len(msgs) == 0 {
+		t.Fatal("prompts/get returned no messages")
+	}
+	evList := pollResp[16]["result"].(map[string]any)
+	if evList["resultType"] != "complete" || len(evList["eventTypes"].([]any)) != 3 {
+		t.Fatalf("events/list unexpected: %v", evList)
+	}
+	evPoll := pollResp[17]["result"].(map[string]any)
+	if len(evPoll["events"].([]any)) < 1 {
+		t.Fatalf("events/poll include_initial expected events: %v", evPoll)
+	}
+	if pollResp[18]["error"] != nil {
+		t.Fatalf("logging/setLevel failed: %v", pollResp[18])
+	}
+
+	roReq := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":20,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":21,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"gerrit_review","arguments":{"change_id":"12345","message":"nope"}}}`,
+	}, "\n") + "\n"
+	ro := runCLI(t, workDir, roReq, "mcp", "--read-only")
+	ro.wantCode(t, apperr.ExitOK)
+	roResp := parseRPCResponsesByID(t, ro.stdout)
+	listRes := roResp[21]["result"].(map[string]any)
+	tools := listRes["tools"].([]any)
+	if len(tools) != 7 {
+		t.Fatalf("read-only tools/list count = %d, want 7", len(tools))
+	}
+	for _, tool := range tools {
+		tm := tool.(map[string]any)
+		ann := tm["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != true {
+			t.Fatalf("tool %q not read-only", tm["name"])
+		}
+		if tm["outputSchema"] == nil {
+			t.Fatalf("tool %q missing outputSchema", tm["name"])
+		}
+	}
+	reviewErr := roResp[22]["error"].(map[string]any)
+	if int(reviewErr["code"].(float64)) != -32602 {
+		t.Fatalf("gerrit_review in read-only expected -32602, got %v", reviewErr)
 	}
 
 	// Reader I/O error -> ExitInternal.
@@ -274,6 +385,15 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 func mustJSONQuote(t *testing.T, s string) string {
 	t.Helper()
 	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func mustJSONLine(t *testing.T, m map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}

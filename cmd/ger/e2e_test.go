@@ -406,3 +406,230 @@ func TestCompiledBinaryE2E(t *testing.T) {
 		}
 	})
 }
+
+func mcpIsolatedEnv(home string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "HOME", "USERPROFILE", "GER_CONFIG_DIR", "GER_PROFILE", "GERRIT_HOST", "GERRIT_USERNAME", "GERRIT_PASSWORD", "NO_COLOR":
+			continue
+		default:
+			env = append(env, kv)
+		}
+	}
+	env = append(env,
+		"HOME="+home,
+		"USERPROFILE="+home,
+		"GER_CONFIG_DIR=",
+		"GER_PROFILE=",
+		"GERRIT_HOST=",
+		"GERRIT_USERNAME=",
+		"GERRIT_PASSWORD=",
+		"NO_COLOR=1",
+	)
+	return env
+}
+
+func readMCPStdoutLines(t *testing.T, r io.Reader) []string {
+	t.Helper()
+	var lines []string
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	for sc.Scan() {
+		if s := strings.TrimSpace(sc.Text()); s != "" {
+			lines = append(lines, s)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("read MCP stdout: %v", err)
+	}
+	return lines
+}
+
+func mcpResponsesByID(t *testing.T, lines []string) map[int]map[string]any {
+	t.Helper()
+	byID := make(map[int]map[string]any)
+	for _, line := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("invalid JSON-RPC: %v\n%s", err, line)
+		}
+		if _, ok := m["method"].(string); ok {
+			continue
+		}
+		id, ok := m["id"].(float64)
+		if !ok {
+			continue
+		}
+		byID[int(id)] = m
+	}
+	return byID
+}
+
+func TestE2EMCPServerStdio(t *testing.T) {
+	binPath := buildGerBinary(t)
+
+	srv := fakegerrit.New()
+	defer srv.Close()
+
+	home := t.TempDir()
+	gerDir := filepath.Join(home, ".ger")
+	if err := os.MkdirAll(gerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gerDir, "config.json"), []byte(srv.ConfigJSON()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := mcpIsolatedEnv(home)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, binPath, "mcp", "--read-only", "--poll-interval", "20ms")
+	cmd.Env = env
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"gerrit://schema/types.d.ts"}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"review-change","arguments":{"change_id":"12345"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"events/list"}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"gerrit_show","arguments":{"change_id":"12345","no_diff":true}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"gerrit_review","arguments":{"change_id":"12345","message":"blocked"}}}`,
+	}, "\n") + "\n"
+
+	var stdoutBuf bytes.Buffer
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(&stdoutBuf, stdoutPipe)
+		readDone <- err
+	}()
+
+	if _, err := io.WriteString(stdinPipe, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := stdinPipe.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	waitErr := cmd.Wait()
+	if copyErr := <-readDone; copyErr != nil {
+		t.Fatalf("read stdout: %v", copyErr)
+	}
+	stdoutLines := readMCPStdoutLines(t, strings.NewReader(stdoutBuf.String()))
+
+	if waitErr != nil {
+		t.Fatalf("ger mcp wait: %v stderr=%q", waitErr, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected empty stderr, got:\n%s", stderr.String())
+	}
+
+	resp := mcpResponsesByID(t, stdoutLines)
+	for _, id := range []int{1, 2, 3, 4, 5, 6, 7} {
+		if resp[id] == nil {
+			t.Fatalf("missing response id=%d in:\n%s", id, strings.Join(stdoutLines, "\n"))
+		}
+	}
+
+	initRes := resp[1]["result"].(map[string]any)
+	if initRes["protocolVersion"] != "2026-07-28" {
+		t.Fatalf("protocolVersion = %v", initRes["protocolVersion"])
+	}
+	caps := initRes["capabilities"].(map[string]any)
+	if caps["resources"].(map[string]any)["subscribe"] != true {
+		t.Fatalf("resources.subscribe missing: %v", caps)
+	}
+	for _, key := range []string{"tools", "prompts"} {
+		if caps[key] == nil {
+			t.Fatalf("capability %q missing", key)
+		}
+	}
+	ext := caps["extensions"].(map[string]any)["io.modelcontextprotocol/events"].(map[string]any)
+	if ext == nil {
+		t.Fatalf("events extension missing: %v", caps)
+	}
+
+	listRes := resp[2]["result"].(map[string]any)
+	tools := listRes["tools"].([]any)
+	if len(tools) != 7 {
+		t.Fatalf("read-only tool count = %d, want 7", len(tools))
+	}
+	for _, tool := range tools {
+		tm := tool.(map[string]any)
+		if tm["outputSchema"] == nil {
+			t.Fatalf("tool %q missing outputSchema", tm["name"])
+		}
+	}
+
+	typesText := resp[3]["result"].(map[string]any)["contents"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(typesText, "declare namespace gerrit") {
+		t.Fatalf("types.d.ts missing namespace")
+	}
+	if !strings.Contains(typesText, "Promise<") {
+		t.Fatalf("types.d.ts missing typed Promise signatures")
+	}
+	if strings.Contains(typesText, "function gerrit_review(") {
+		t.Fatalf("write tool gerrit_review must be omitted in read-only types.d.ts")
+	}
+
+	promptRes := resp[4]["result"].(map[string]any)
+	msgs := promptRes["messages"].([]any)
+	if len(msgs) == 0 {
+		t.Fatal("empty prompt messages")
+	}
+	msg := msgs[0].(map[string]any)
+	content := msg["content"].(map[string]any)["text"].(string)
+	if strings.TrimSpace(content) == "" {
+		t.Fatal("empty prompt text")
+	}
+
+	evList := resp[5]["result"].(map[string]any)
+	eventTypes := evList["eventTypes"].([]any)
+	if len(eventTypes) != 3 {
+		t.Fatalf("event type count = %d", len(eventTypes))
+	}
+	wantEvents := map[string]bool{
+		"gerrit.change.updated":   false,
+		"gerrit.comment.created":  false,
+		"gerrit.incoming.updated": false,
+	}
+	for _, et := range eventTypes {
+		name := et.(map[string]any)["name"].(string)
+		if _, ok := wantEvents[name]; ok {
+			wantEvents[name] = true
+		}
+	}
+	for name, seen := range wantEvents {
+		if !seen {
+			t.Fatalf("missing event type %q", name)
+		}
+	}
+
+	showRes := resp[6]["result"].(map[string]any)
+	if showRes["structuredContent"] == nil || showRes["isError"] == true {
+		t.Fatalf("gerrit_show failed: %v", showRes)
+	}
+
+	reviewErr := resp[7]["error"].(map[string]any)
+	if int(reviewErr["code"].(float64)) != -32602 {
+		t.Fatalf("gerrit_review expected -32602, got %v", reviewErr)
+	}
+}
