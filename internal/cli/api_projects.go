@@ -893,11 +893,7 @@ func newProjectsBranchesReflogCmd(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			items := entries
-			if items == nil {
-				items = []map[string]any{}
-			}
-			emitListResult(env, jsonOut, xmlOut, "project_branch_reflog_result", "entries", items)
+			emitListResult(env, jsonOut, xmlOut, "project_branch_reflog_result", "entries", entries)
 			return nil
 		},
 	}
@@ -1378,9 +1374,6 @@ func newProjectsDashboardsListCmd(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if list == nil {
-				list = []map[string]any{}
-			}
 			emitListResult(env, jsonOut, xmlOut, "project_dashboards_result", "dashboards", list)
 			return nil
 		},
@@ -1509,9 +1502,6 @@ func newProjectsLabelsListCmd(env *Env) *cobra.Command {
 			labels, err := client.ListProjectLabels(cmd.Context(), args[0], inherited)
 			if err != nil {
 				return err
-			}
-			if labels == nil {
-				labels = []map[string]any{}
 			}
 			emitListResult(env, jsonOut, xmlOut, "project_labels_result", "labels", labels)
 			return nil
@@ -1662,9 +1652,6 @@ func newProjectsSubmitReqListCmd(env *Env) *cobra.Command {
 			list, err := client.ListProjectSubmitRequirements(cmd.Context(), args[0], inherited)
 			if err != nil {
 				return err
-			}
-			if list == nil {
-				list = []map[string]any{}
 			}
 			emitListResult(env, jsonOut, xmlOut, "project_submit_requirements_result", "submit_requirements", list)
 			return nil

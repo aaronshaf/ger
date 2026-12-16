@@ -73,9 +73,6 @@ func TimeAgo(s string) string {
 	if weeks < 8 {
 		return fmt.Sprintf("%dw ago", weeks)
 	}
-	if len(s) >= 10 {
-		return s[:10]
-	}
 	return t.Format("2006-01-02")
 }
 

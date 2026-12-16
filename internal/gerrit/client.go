@@ -1057,9 +1057,6 @@ func (c *Client) GetAttentionSet(ctx context.Context, changeID string) (map[stri
 	if err := json.Unmarshal(trimmed, &entries); err != nil {
 		return nil, apperr.Wrap(apperr.KindNetwork, err, "Failed to parse Gerrit response: %v", err)
 	}
-	if entries == nil {
-		entries = map[string]AttentionSetEntry{}
-	}
 	return entries, nil
 }
 
@@ -1349,11 +1346,8 @@ func (c *Client) FetchMergedChanges(ctx context.Context, opts MergedChangesOptio
 	var all []ChangeInfo
 	start := 0
 	capped := false
-	for {
+	for len(all) < limit {
 		remaining := limit - len(all)
-		if remaining <= 0 {
-			break
-		}
 		pageSize := min(remaining, 500)
 		q := "status:merged after:" + opts.After
 		if opts.Before != "" {
@@ -1374,9 +1368,6 @@ func (c *Client) FetchMergedChanges(ctx context.Context, opts MergedChangesOptio
 			break
 		}
 		if !hasMore && len(page) < pageSize {
-			break
-		}
-		if len(page) == 0 {
 			break
 		}
 		start += len(page)

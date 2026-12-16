@@ -467,12 +467,9 @@ func ResolveBatchEntries(entries []BatchEntry, parentIndex map[string]CommentInf
 		if b == "current" {
 			return true
 		}
-		an, aErr := strconv.Atoi(a)
-		bn, bErr := strconv.Atoi(b)
-		if aErr == nil && bErr == nil {
-			return an < bn
-		}
-		return a < b
+		an, _ := strconv.Atoi(a)
+		bn, _ := strconv.Atoi(b)
+		return an < bn
 	})
 
 	batches := make([]RevisionBatch, 0, len(revKeys))

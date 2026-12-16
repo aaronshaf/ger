@@ -851,4 +851,15 @@ func TestCov100AdminReadRootSeams(t *testing.T) {
 			t.Fatalf("readPipedStdin(tty) = %q, %v, %v; want empty, false, nil", data, ok, err)
 		}
 	})
+
+	t.Run("trees propagates git worktree list failure", func(t *testing.T) {
+		binDir := t.TempDir()
+		fakeGit := filepath.Join(binDir, "git")
+		script := "#!/bin/sh\nif [ \"$1\" = \"worktree\" ]; then\n  echo \"worktree failure\" >&2\n  exit 1\nfi\necho true\nexit 0\n"
+		if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		covA100Fail(t, runCLI(t, t.TempDir(), "", "trees"), "Failed to list worktrees")
+	})
 }

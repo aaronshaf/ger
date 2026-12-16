@@ -167,9 +167,6 @@ func newRelatedCmd(env *Env) *cobra.Command {
 		if e3 != nil && cmd.Context().Err() != nil {
 			return cmd.Context().Err()
 		}
-		if rel == nil {
-			rel = &gerrit.RelatedChangesInfo{}
-		}
 		if sub == nil || e3 != nil {
 			sub = &gerrit.SubmittedTogetherInfo{}
 		}

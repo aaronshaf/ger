@@ -38,12 +38,9 @@ func runWorktreeSetup(cmd *cobra.Command, env *Env, changeSpec, xmlTag string, j
 	if deprecated && !jsonOut && !xmlOut {
 		env.warnf("Note: \"ger workspace\" is deprecated. Use \"ger tree setup\" instead.\n")
 	}
-	if !git.IsRepo(cmd.Context(), env.WorkDir) {
-		return apperr.New(apperr.KindGit, "Not in a git repository. Please run this command from within a git repository.")
-	}
 	repoRoot, err := git.MainRepoRoot(cmd.Context(), env.WorkDir)
 	if err != nil {
-		return err
+		return apperr.New(apperr.KindGit, "Not in a git repository. Please run this command from within a git repository.")
 	}
 	parsed := gerrit.ParseChangeInput(changeSpec)
 
@@ -206,12 +203,9 @@ func newTreeCleanupCmd(env *Env) *cobra.Command {
 			if err := checkFormatFlags(jsonOut, xmlOut); err != nil {
 				return err
 			}
-			if !git.IsRepo(cmd.Context(), env.WorkDir) {
-				return apperr.New(apperr.KindGit, "Not in a git repository")
-			}
 			repoRoot, err := git.MainRepoRoot(cmd.Context(), env.WorkDir)
 			if err != nil {
-				return err
+				return apperr.New(apperr.KindGit, "Not in a git repository")
 			}
 
 			var targets []string
@@ -331,12 +325,9 @@ func newTreeRebaseCmd(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !git.IsRepo(cmd.Context(), env.WorkDir) {
-				return apperr.New(apperr.KindGit, "Not in a git repository")
-			}
 			repoRoot, err := git.MainRepoRoot(cmd.Context(), env.WorkDir)
 			if err != nil {
-				return err
+				return apperr.New(apperr.KindGit, "Not in a git repository")
 			}
 
 			cwd := env.WorkDir
