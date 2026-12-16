@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	neturl "net/url"
@@ -79,6 +80,13 @@ func newProjectsAPITestServer(t *testing.T) (*httptest.Server, *Client) {
 			writeGerritJSON(w, map[string]any{"packed": 1})
 			return
 		case strings.HasPrefix(rest, "index") && !strings.Contains(rest, "changes") && r.Method == http.MethodPost:
+			rawBody, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read IndexProject body: %v", err)
+			}
+			if !strings.Contains(string(rawBody), `"async":true`) {
+				t.Errorf("IndexProject POST body = %q, want containing %q", rawBody, `"async":true`)
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case rest == "index.changes" && r.Method == http.MethodPost:
@@ -140,7 +148,7 @@ func newProjectsAPITestServer(t *testing.T) (*httptest.Server, *Client) {
 			}
 			writeGerritJSON(w, map[string]any{"name": "Code-Review"})
 			return
-		case strings.HasPrefix(rest, "labels/") && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		case strings.HasPrefix(rest, "labels/") && r.Method == http.MethodPut:
 			writeGerritJSON(w, map[string]any{"name": "Code-Review"})
 			return
 		case strings.HasPrefix(rest, "labels/") && r.Method == http.MethodDelete:
@@ -153,7 +161,7 @@ func newProjectsAPITestServer(t *testing.T) (*httptest.Server, *Client) {
 			}
 			writeGerritJSON(w, map[string]any{"name": "sr1"})
 			return
-		case strings.HasPrefix(rest, "submit_requirements/") && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		case strings.HasPrefix(rest, "submit_requirements/") && r.Method == http.MethodPut:
 			writeGerritJSON(w, map[string]any{"name": "sr1"})
 			return
 		case strings.HasPrefix(rest, "submit_requirements/") && r.Method == http.MethodDelete:
