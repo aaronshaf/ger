@@ -28,12 +28,12 @@ jobs:
       - run: go vet -tags=integration ./...
       - run: go test -tags=integration -c -o /dev/null ./internal/cli
       - run: go test -race -count=1 -coverprofile=coverage.out ./...
-      - name: Enforce minimum coverage (95%)
+      - name: Enforce minimum coverage (100%)
         run: |
-          grep -v -E '^github\.com/aaronshaf/ger/(cmd/ger|internal/fakegerrit)/' coverage.out > coverage-prod.out
+          grep -v -E '^github\.com/aaronshaf/ger/internal/fakegerrit/' coverage.out > coverage-prod.out
           total=$(go tool cover -func=coverage-prod.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
           echo "Total statement coverage: ${total}%"
-          awk -v t="$total" 'BEGIN { if (t+0 < 95.0) { printf "Coverage %.1f%% is below 95.0%%\n", t; exit 1 } }'
+          awk -v t="$total" 'BEGIN { if (t+0 < 100.0) { printf "Coverage %.1f%% is below 100.0%%\n", t; exit 1 } }'
       - name: Fuzz smoke test
         run: make fuzz FUZZ_TIME=1s
       - name: Cross-compile binaries and Windows test packages

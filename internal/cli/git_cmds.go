@@ -328,9 +328,6 @@ func newCheckoutCmd(env *Env) *cobra.Command {
 			}
 
 			branchName := fmt.Sprintf("review/%d", ch.Number)
-			if err := git.ValidateGitSafe(branchName, "branch name"); err != nil {
-				return err
-			}
 			if err := git.ValidateGitSafe(ch.Branch, "target branch"); err != nil {
 				return err
 			}
