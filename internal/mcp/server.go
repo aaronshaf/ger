@@ -9,40 +9,103 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
 	jsonrpcVersion        = "2.0"
 	latestProtocolVersion = "2025-06-18"
-	marchProtocolVersion  = "2025-03-26"
-	compatProtocolVersion = "2024-11-05"
 	maxScannerBuffer      = 10 * 1024 * 1024
+	defaultPollInterval   = 15 * time.Second
 
-	serverInstructions = "Gerrit Code Review MCP server backed by ger. Omit change_id to auto-detect from HEAD's Change-Id footer in work_dir. Pass profile to target a named ~/.ger/config.json profile, or omit to auto-match by git remote. Use gerrit_api for any Gerrit REST endpoint not covered by a dedicated tool."
+	serverInstructions   = "Gerrit Code Review MCP server backed by ger. Omit change_id to auto-detect from HEAD's Change-Id footer in work_dir. Pass profile to target a named ~/.ger/config.json profile, or omit to auto-match by git remote. Use gerrit_api for any Gerrit REST endpoint not covered by a dedicated tool. For Code Mode, read the TypeScript declarations at gerrit://schema/types.d.ts. Read gerrit:// resources for changes, diffs, comments, and profiles. Workflow prompts: review-change, address-comments, summarize-change, triage-incoming."
+	readOnlyInstructions = " Read-only mode is on: only read tools are listed, and write tools are rejected."
 
-	codeParseError     = -32700
-	codeInvalidRequest = -32600
-	codeMethodNotFound = -32601
-	codeInvalidParams  = -32602
+	codeParseError      = -32700
+	codeInvalidRequest  = -32600
+	codeMethodNotFound  = -32601
+	codeInvalidParams   = -32602
+	codeResourceFailure = -32002
+)
+
+var (
+	supportedProtocolVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"}
+	nullID                    = json.RawMessage("null")
+	logLevelRank              = map[string]int{
+		"debug": 0, "info": 1, "notice": 2, "warning": 3,
+		"error": 4, "critical": 5, "alert": 6, "emergency": 7,
+	}
 )
 
 // Runner executes a ger CLI invocation with optional stdin, working directory,
 // and config profile, returning captured stdout, stderr, and exit code.
 type Runner func(ctx context.Context, args []string, stdin, workDir, profile string) (stdout, stderr string, exitCode int)
 
+// Option configures a Server.
+type Option func(*Server)
+
+// WithReadOnly exposes only read-only tools when readOnly is true.
+func WithReadOnly(readOnly bool) Option {
+	return func(s *Server) { s.readOnly = readOnly }
+}
+
+// WithPollInterval sets how often subscribed resources are checked. Values <= 0 are ignored.
+func WithPollInterval(d time.Duration) Option {
+	return func(s *Server) {
+		if d > 0 {
+			s.pollInterval = d
+		}
+	}
+}
+
+// WithNow sets the clock used for log timestamps. A nil fn is ignored.
+func WithNow(fn func() time.Time) Option {
+	return func(s *Server) {
+		if fn != nil {
+			s.now = fn
+		}
+	}
+}
+
 // Server serves MCP JSON-RPC 2.0 requests over newline-delimited stdio.
 type Server struct {
-	version string
-	run     Runner
-	tools   []toolDef
-	byName  map[string]toolDef
+	version      string
+	run          Runner
+	tools        []toolDef
+	byName       map[string]toolDef
+	readOnly     bool
+	pollInterval time.Duration
+	now          func() time.Time
+
+	writeMu sync.Mutex
+	writer  io.Writer
+
+	mu       sync.Mutex
+	sess     *session
+	inFlight map[string]*inFlightReq
+	subs     map[string]string
+	logLevel string
+}
+
+type session struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	watchDone chan struct{}
+	err       error
+}
+
+type inFlightReq struct {
+	cancel    context.CancelFunc
+	cancelled bool
 }
 
 // NewServer creates a new MCP Server with the given server version and CLI runner.
-func NewServer(version string, run Runner) *Server {
+func NewServer(version string, run Runner, opts ...Option) *Server {
 	if run == nil {
 		run = func(context.Context, []string, string, string, string) (string, string, int) {
 			return "", "runner not configured", 70
@@ -53,23 +116,51 @@ func NewServer(version string, run Runner) *Server {
 	for _, d := range defs {
 		byName[d.spec.Name] = d
 	}
-	return &Server{
-		version: version,
-		run:     run,
-		tools:   defs,
-		byName:  byName,
+	s := &Server{
+		version:      version,
+		run:          run,
+		tools:        defs,
+		byName:       byName,
+		pollInterval: defaultPollInterval,
+		now:          time.Now,
+		inFlight:     map[string]*inFlightReq{},
+		subs:         map[string]string{},
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// ReadOnly reports whether the server only exposes read-only tools.
+func (s *Server) ReadOnly() bool {
+	return s.readOnly
 }
 
 // Serve reads newline-delimited JSON-RPC 2.0 messages from in and writes
-// compact single-line JSON-RPC 2.0 responses to out until EOF or ctx cancellation.
+// compact single-line JSON-RPC 2.0 messages to out until EOF or ctx cancellation.
+// On EOF it waits for in-flight requests to finish before returning.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	serveCtx, cancel := context.WithCancel(ctx)
+	sess := &session{ctx: serveCtx, cancel: cancel}
+	s.mu.Lock()
+	s.sess = sess
+	s.mu.Unlock()
+	s.setWriter(out)
+	defer func() {
+		cancel()
+		s.setWriter(nil)
+		s.mu.Lock()
+		s.sess = nil
+		done := sess.watchDone
+		s.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+	}()
+
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBuffer)
-
-	scanCtx, cancelScan := context.WithCancel(ctx)
-	defer cancelScan()
-
 	lines := make(chan string)
 	scanErr := make(chan error, 1)
 	go func() {
@@ -77,34 +168,109 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		for scanner.Scan() {
 			select {
 			case lines <- scanner.Text():
-			case <-scanCtx.Done():
-				scanErr <- scanCtx.Err()
+			case <-serveCtx.Done():
+				scanErr <- serveCtx.Err()
 				return
 			}
 		}
 		scanErr <- scanner.Err()
 	}()
 
+	var wg sync.WaitGroup
 	for {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-serveCtx.Done():
+			return s.exitErr(sess)
 		case raw, ok := <-lines:
 			if !ok {
-				return <-scanErr
-			}
-			line := strings.TrimSpace(raw)
-			if line == "" {
-				continue
-			}
-			if resp := s.handleLine(ctx, line); resp != nil {
-				data, _ := json.Marshal(resp)
-				if _, err := out.Write(append(data, '\n')); err != nil {
+				wg.Wait()
+				if err := <-scanErr; err != nil {
 					return err
 				}
+				return s.exitErr(sess)
+			}
+			if line := strings.TrimSpace(raw); line != "" {
+				s.handleLine(serveCtx, line, &wg)
 			}
 		}
 	}
+}
+
+func (s *Server) exitErr(sess *session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess.err != nil {
+		return sess.err
+	}
+	return sess.ctx.Err()
+}
+
+func (s *Server) setWriter(w io.Writer) {
+	s.writeMu.Lock()
+	s.writer = w
+	s.writeMu.Unlock()
+}
+
+// writeMsg marshals v as one compact line. It is a no-op when no Serve call has a writer.
+func (s *Server) writeMsg(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.writer == nil {
+		return nil
+	}
+	_, err = s.writer.Write(append(data, '\n'))
+	return err
+}
+
+func (s *Server) reply(resp *rpcResponse) {
+	if resp == nil {
+		return
+	}
+	if err := s.writeMsg(resp); err != nil {
+		s.fail(err)
+	}
+}
+
+// fail records a write error and stops the active Serve call.
+func (s *Server) fail(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		return
+	}
+	s.sess.err = err
+	s.sess.cancel()
+}
+
+func (s *Server) notify(method string, params any) {
+	if err := s.writeMsg(map[string]any{"jsonrpc": jsonrpcVersion, "method": method, "params": params}); err != nil {
+		s.fail(err)
+	}
+}
+
+func (s *Server) notifyProgress(token json.RawMessage, progress int, message string) {
+	s.notify("notifications/progress", map[string]any{
+		"progressToken": token,
+		"progress":      progress,
+		"total":         1,
+		"message":       message,
+	})
+}
+
+// emitLog sends notifications/message when level is at or above the level set by logging/setLevel.
+func (s *Server) emitLog(level, logger string, data any) {
+	rank, ok := logLevelRank[level]
+	s.mu.Lock()
+	minLevel := s.logLevel
+	s.mu.Unlock()
+	if !ok || minLevel == "" || rank < logLevelRank[minLevel] {
+		return
+	}
+	s.notify("notifications/message", map[string]any{"level": level, "logger": logger, "data": data})
 }
 
 type rpcRequest struct {
@@ -134,7 +300,19 @@ type initializeResult struct {
 }
 
 type capabilities struct {
-	Tools struct{} `json:"tools"`
+	Tools      struct{}                       `json:"tools"`
+	Resources  resourcesCapability            `json:"resources"`
+	Prompts    struct{}                       `json:"prompts"`
+	Logging    struct{}                       `json:"logging"`
+	Extensions map[string]extensionCapability `json:"extensions"`
+}
+
+type resourcesCapability struct {
+	Subscribe bool `json:"subscribe"`
+}
+
+type extensionCapability struct {
+	ListChanged bool `json:"listChanged"`
 }
 
 type serverInfo struct {
@@ -182,19 +360,22 @@ type jsonSchema struct {
 }
 
 type schemaProp struct {
-	Type                 string      `json:"type"`
-	Description          string      `json:"description,omitempty"`
-	Enum                 []string    `json:"enum,omitempty"`
-	Default              any         `json:"default,omitempty"`
-	Items                *schemaProp `json:"items,omitempty"`
-	AdditionalProperties *schemaProp `json:"additionalProperties,omitempty"`
+	Type                 string                `json:"type,omitempty"`
+	Description          string                `json:"description,omitempty"`
+	Enum                 []string              `json:"enum,omitempty"`
+	Default              any                   `json:"default,omitempty"`
+	Items                *schemaProp           `json:"items,omitempty"`
+	AdditionalProperties *schemaProp           `json:"additionalProperties,omitempty"`
+	Properties           map[string]schemaProp `json:"properties,omitempty"`
+	Required             []string              `json:"required,omitempty"`
 }
 
 type toolSpec struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema jsonSchema      `json:"inputSchema"`
-	Annotations toolAnnotations `json:"annotations"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	InputSchema  jsonSchema      `json:"inputSchema"`
+	OutputSchema *jsonSchema     `json:"outputSchema,omitempty"`
+	Annotations  toolAnnotations `json:"annotations"`
 }
 
 type toolHandler func(raw json.RawMessage) (args []string, stdin string, err error)
@@ -220,38 +401,155 @@ func errorResponse(id json.RawMessage, code int, msg string) *rpcResponse {
 	}
 }
 
-func (s *Server) handleLine(ctx context.Context, line string) *rpcResponse {
+// handleLine validates one message and either answers it, runs it asynchronously, or applies a notification.
+func (s *Server) handleLine(ctx context.Context, line string, wg *sync.WaitGroup) {
 	var req rpcRequest
 	if err := json.Unmarshal([]byte(line), &req); err != nil {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
-			return errorResponse(json.RawMessage("null"), codeInvalidRequest, "Invalid Request: "+err.Error())
+			s.reply(errorResponse(nullID, codeInvalidRequest, "Invalid Request: "+err.Error()))
+			return
 		}
-		return errorResponse(json.RawMessage("null"), codeParseError, "Parse error: "+err.Error())
+		s.reply(errorResponse(nullID, codeParseError, "Parse error: "+err.Error()))
+		return
 	}
 	if req.JSONRPC != jsonrpcVersion || strings.TrimSpace(req.Method) == "" {
 		id := req.ID
 		if len(id) == 0 {
-			id = json.RawMessage("null")
+			id = nullID
 		}
-		return errorResponse(id, codeInvalidRequest, "Invalid Request")
+		s.reply(errorResponse(id, codeInvalidRequest, "Invalid Request"))
+		return
 	}
 	if len(req.ID) == 0 {
-		return nil
+		s.handleNotification(req)
+		return
 	}
 	if strings.TrimSpace(string(req.ID)) == "null" {
-		return errorResponse(json.RawMessage("null"), codeInvalidRequest, "Invalid Request: request id must not be null")
+		s.reply(errorResponse(nullID, codeInvalidRequest, "Invalid Request: request id must not be null"))
+		return
 	}
+	switch req.Method {
+	case "tools/call", "resources/read":
+		s.startAsync(ctx, req, wg)
+	default:
+		s.reply(s.handleRequest(ctx, req))
+	}
+}
 
+type cancelledParams struct {
+	RequestID json.RawMessage `json:"requestId"`
+	Reason    string          `json:"reason"`
+}
+
+func (s *Server) handleNotification(req rpcRequest) {
+	if req.Method != "notifications/cancelled" {
+		return
+	}
+	var p cancelledParams
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.inFlight[canonicalID(p.RequestID)]; ok {
+		e.cancelled = true
+		e.cancel()
+	}
+}
+
+// canonicalID keys in-flight requests by their compact JSON form, so 1 and 1.0 match.
+func canonicalID(id json.RawMessage) string {
+	var v any
+	_ = json.Unmarshal(id, &v)
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func (s *Server) startAsync(ctx context.Context, req rpcRequest, wg *sync.WaitGroup) {
+	key := canonicalID(req.ID)
+	reqCtx, cancel := context.WithCancel(ctx)
+	entry := &inFlightReq{cancel: cancel}
+	s.mu.Lock()
+	_, dup := s.inFlight[key]
+	if !dup {
+		s.inFlight[key] = entry
+	}
+	s.mu.Unlock()
+	if dup {
+		cancel()
+		s.reply(errorResponse(req.ID, codeInvalidRequest, "Invalid Request: request id is already in use"))
+		return
+	}
+	token := progressToken(req.Params)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer cancel()
+		if token != nil {
+			s.notifyProgress(token, 0, "started")
+		}
+		resp := s.dispatchAsync(reqCtx, req)
+		s.mu.Lock()
+		delete(s.inFlight, key)
+		cancelled := entry.cancelled
+		s.mu.Unlock()
+		if cancelled {
+			return
+		}
+		if token != nil {
+			s.notifyProgress(token, 1, "completed")
+		}
+		s.reply(resp)
+	}()
+}
+
+func (s *Server) dispatchAsync(ctx context.Context, req rpcRequest) *rpcResponse {
+	if req.Method == "resources/read" {
+		return s.handleResourcesRead(ctx, req.ID, req.Params)
+	}
+	return s.handleToolsCall(ctx, req.ID, req.Params)
+}
+
+// progressToken returns _meta.progressToken when it is a string or number, else nil.
+func progressToken(params json.RawMessage) json.RawMessage {
+	var p struct {
+		Meta struct {
+			Token json.RawMessage `json:"progressToken"`
+		} `json:"_meta"`
+	}
+	_ = json.Unmarshal(params, &p)
+	tok := p.Meta.Token
+	if len(tok) > 0 && (tok[0] == '"' || tok[0] == '-' || (tok[0] >= '0' && tok[0] <= '9')) {
+		return tok
+	}
+	return nil
+}
+
+func (s *Server) handleRequest(ctx context.Context, req rpcRequest) *rpcResponse {
 	switch req.Method {
 	case "initialize":
 		return s.handleInitialize(req.ID, req.Params)
 	case "ping":
 		return resultResponse(req.ID, struct{}{})
 	case "tools/list":
-		return s.handleToolsList(req.ID)
-	case "tools/call":
-		return s.handleToolsCall(ctx, req.ID, req.Params)
+		return resultResponse(req.ID, toolsListResult{Tools: s.activeSpecs()})
+	case "tools/call", "resources/read":
+		return s.dispatchAsync(ctx, req)
+	case "resources/list":
+		return resultResponse(req.ID, resourceListResult{Resources: staticResources})
+	case "resources/templates/list":
+		return resultResponse(req.ID, resourceTemplateListResult{ResourceTemplates: resourceTemplates})
+	case "resources/subscribe":
+		return s.handleSubscribe(ctx, req.ID, req.Params)
+	case "resources/unsubscribe":
+		return s.handleUnsubscribe(req.ID, req.Params)
+	case "prompts/list":
+		return resultResponse(req.ID, promptsListResult{Prompts: promptSpecs()})
+	case "prompts/get":
+		return s.handlePromptsGet(req.ID, req.Params)
+	case "logging/setLevel":
+		return s.handleSetLevel(req.ID, req.Params)
 	default:
 		return errorResponse(req.ID, codeMethodNotFound, "Method not found: "+req.Method)
 	}
@@ -267,24 +565,37 @@ func (s *Server) handleInitialize(id, rawParams json.RawMessage) *rpcResponse {
 		}
 	}
 	pv := latestProtocolVersion
-	switch params.ProtocolVersion {
-	case compatProtocolVersion, marchProtocolVersion, latestProtocolVersion:
+	if slices.Contains(supportedProtocolVersions, params.ProtocolVersion) {
 		pv = params.ProtocolVersion
+	}
+	instructions := serverInstructions
+	if s.readOnly {
+		instructions += readOnlyInstructions
 	}
 	return resultResponse(id, initializeResult{
 		ProtocolVersion: pv,
-		Capabilities:    capabilities{Tools: struct{}{}},
-		ServerInfo:      serverInfo{Name: "ger", Version: s.version},
-		Instructions:    serverInstructions,
+		Capabilities: capabilities{
+			Tools:      struct{}{},
+			Resources:  resourcesCapability{Subscribe: true},
+			Prompts:    struct{}{},
+			Logging:    struct{}{},
+			Extensions: map[string]extensionCapability{"io.modelcontextprotocol/events": {ListChanged: false}},
+		},
+		ServerInfo:   serverInfo{Name: "ger", Version: s.version},
+		Instructions: instructions,
 	})
 }
 
-func (s *Server) handleToolsList(id json.RawMessage) *rpcResponse {
-	specs := make([]toolSpec, len(s.tools))
-	for i, t := range s.tools {
-		specs[i] = t.spec
+// activeSpecs returns the tools visible to clients: every tool, or only read-only tools in read-only mode.
+func (s *Server) activeSpecs() []toolSpec {
+	specs := make([]toolSpec, 0, len(s.tools))
+	for _, t := range s.tools {
+		if s.readOnly && !t.spec.Annotations.ReadOnlyHint {
+			continue
+		}
+		specs = append(specs, t.spec)
 	}
-	return resultResponse(id, toolsListResult{Tools: specs})
+	return specs
 }
 
 func (s *Server) handleToolsCall(ctx context.Context, id, rawParams json.RawMessage) *rpcResponse {
@@ -295,6 +606,9 @@ func (s *Server) handleToolsCall(ctx context.Context, id, rawParams json.RawMess
 	def, ok := s.byName[params.Name]
 	if !ok {
 		return errorResponse(id, codeInvalidParams, "Unknown tool: "+params.Name)
+	}
+	if s.readOnly && !def.spec.Annotations.ReadOnlyHint {
+		return errorResponse(id, codeInvalidParams, "Tool disabled in read-only mode: "+params.Name)
 	}
 	rawArgs := params.Arguments
 	if len(rawArgs) == 0 || string(rawArgs) == "null" {
@@ -308,6 +622,7 @@ func (s *Server) handleToolsCall(ctx context.Context, id, rawParams json.RawMess
 	if err != nil {
 		return errorResponse(id, codeInvalidParams, "Invalid params: "+err.Error())
 	}
+	s.emitLog("info", "ger", map[string]any{"event": "tools/call", "tool": params.Name, "time": s.now().UTC().Format(time.RFC3339)})
 	stdout, stderr, exitCode := s.safeRun(ctx, cliArgs, stdin, common.WorkDir, common.Profile)
 	if exitCode != 0 {
 		return resultResponse(id, callToolResult{
@@ -324,6 +639,22 @@ func (s *Server) handleToolsCall(ctx context.Context, id, rawParams json.RawMess
 		res.StructuredContent = obj
 	}
 	return resultResponse(id, res)
+}
+
+func (s *Server) handleSetLevel(id, rawParams json.RawMessage) *rpcResponse {
+	var p struct {
+		Level string `json:"level"`
+	}
+	if err := json.Unmarshal(rawParams, &p); err != nil {
+		return errorResponse(id, codeInvalidParams, "Invalid params: "+err.Error())
+	}
+	if _, ok := logLevelRank[p.Level]; !ok {
+		return errorResponse(id, codeInvalidParams, "Invalid log level: "+p.Level)
+	}
+	s.mu.Lock()
+	s.logLevel = p.Level
+	s.mu.Unlock()
+	return resultResponse(id, struct{}{})
 }
 
 func (s *Server) safeRun(ctx context.Context, args []string, stdin, workDir, profile string) (stdout, stderr string, exitCode int) {
@@ -921,6 +1252,13 @@ func registeredTools() []toolDef {
 						"patchset":  {Type: "integer", Description: "Specific patchset number"},
 					}),
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":   {Type: "string", Description: "Result status"},
+					"change":   {Type: "object", Description: "Change metadata"},
+					"diff":     {Type: "string", Description: "Unified diff, absent when no_diff is set"},
+					"comments": {Type: "array", Description: "Comment threads on the change", Items: &schemaProp{Type: "object"}},
+					"messages": {Type: "array", Description: "Change messages", Items: &schemaProp{Type: "object"}},
+				}},
 				Annotations: readOnlyAnnotations("Show Gerrit Change"),
 			},
 			build: wrapHandler(buildShow),
@@ -939,6 +1277,12 @@ func registeredTools() []toolDef {
 						"files_only": {Type: "boolean", Description: "List changed files only"},
 					}),
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":    {Type: "string", Description: "Result status"},
+					"change_id": {Type: "string", Description: "Change-Id of the change"},
+					"files":     {Type: "array", Description: "Changed file paths when files_only is set", Items: &schemaProp{Type: "string"}},
+					"content":   {Description: "Unified diff text, or a map of file path to diff when several files are returned"},
+				}},
 				Annotations: readOnlyAnnotations("Diff Gerrit Change"),
 			},
 			build: wrapHandler(buildDiff),
@@ -957,6 +1301,14 @@ func registeredTools() []toolDef {
 					}),
 					Required: []string{"file"},
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":    {Type: "string", Description: "Result status"},
+					"change_id": {Type: "string", Description: "Change-Id of the change"},
+					"file":      {Type: "string", Description: "File path"},
+					"revision":  {Type: "integer", Description: "Patchset number"},
+					"content":   {Type: "string", Description: "Raw file content"},
+					"parent":    {Type: "integer", Description: "1-based parent commit index, when requested"},
+				}},
 				Annotations: readOnlyAnnotations("Read File Content"),
 			},
 			build: wrapHandler(buildCat),
@@ -976,6 +1328,12 @@ func registeredTools() []toolDef {
 						"patchset":   {Type: "integer", Description: "Filter to a specific patchset number"},
 					}),
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":        {Type: "string", Description: "Result status"},
+					"change_id":     {Type: "string", Description: "Change-Id of the change"},
+					"comment_count": {Type: "integer", Description: "Number of comments returned"},
+					"comments":      {Type: "array", Description: "Comments with diff context", Items: &schemaProp{Type: "object"}},
+				}},
 				Annotations: readOnlyAnnotations("List Change Comments"),
 			},
 			build: wrapHandler(buildComments),
@@ -992,6 +1350,12 @@ func registeredTools() []toolDef {
 					}),
 					Required: []string{"query"},
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":  {Type: "string", Description: "Result status"},
+					"query":   {Type: "string", Description: "Query that was run"},
+					"count":   {Type: "integer", Description: "Number of changes returned"},
+					"changes": {Type: "array", Description: "Matching changes", Items: &schemaProp{Type: "object"}},
+				}},
 				Annotations: readOnlyAnnotations("Search Gerrit Changes"),
 			},
 			build: wrapHandler(buildSearch),
@@ -1009,6 +1373,16 @@ func registeredTools() []toolDef {
 						"mode":      {Type: "string", Description: "Listing mode", Enum: []string{"files", "revisions", "related"}, Default: "files"},
 					}),
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":             {Type: "string", Description: "Result status"},
+					"change_id":          {Type: "string", Description: "Change-Id of the change"},
+					"change_number":      {Type: "integer", Description: "Change number"},
+					"files":              {Type: "array", Description: "Changed files, in files mode", Items: &schemaProp{Type: "object"}},
+					"revisions":          {Type: "array", Description: "Patchset revisions, in revisions mode", Items: &schemaProp{Type: "object"}},
+					"related":            {Type: "array", Description: "Related changes, in related mode", Items: &schemaProp{Type: "object"}},
+					"submitted_together": {Type: "array", Description: "Changes submitted with this one, in related mode", Items: &schemaProp{Type: "object"}},
+					"count":              {Type: "integer", Description: "Number of entries returned"},
+				}},
 				Annotations: readOnlyAnnotations("List Files, Revisions, or Relations"),
 			},
 			build: wrapHandler(buildFiles),
@@ -1020,12 +1394,25 @@ func registeredTools() []toolDef {
 				InputSchema: jsonSchema{
 					Type: "object",
 					Properties: withCommonProps(map[string]schemaProp{
-						"change_id":       {Type: "string", Description: "Change number, Change-Id, or URL"},
-						"message":         {Type: "string", Description: "Overall review message"},
-						"code_review":     {Type: "integer", Description: "Code-Review vote (-2 to +2)"},
-						"verified":        {Type: "integer", Description: "Verified vote (-1 to +1)"},
-						"labels":          {Type: "object", Description: "Custom label votes", AdditionalProperties: &schemaProp{Type: "integer"}},
-						"comments":        {Type: "array", Description: "Batch inline comments/replies", Items: &schemaProp{Type: "object"}},
+						"change_id":   {Type: "string", Description: "Change number, Change-Id, or URL"},
+						"message":     {Type: "string", Description: "Overall review message"},
+						"code_review": {Type: "integer", Description: "Code-Review vote (-2 to +2)"},
+						"verified":    {Type: "integer", Description: "Verified vote (-1 to +1)"},
+						"labels":      {Type: "object", Description: "Custom label votes", AdditionalProperties: &schemaProp{Type: "integer"}},
+						"comments": {Type: "array", Description: "Batch inline comments and replies", Items: &schemaProp{
+							Type:        "object",
+							Description: "One inline comment or reply",
+							Properties: map[string]schemaProp{
+								"file":       {Type: "string", Description: "File path the comment is on"},
+								"line":       {Type: "integer", Description: "Line number; omit for a file-level comment"},
+								"message":    {Type: "string", Description: "Comment text"},
+								"reply_to":   {Type: "string", Description: "Comment id to reply to"},
+								"unresolved": {Type: "boolean", Description: "Whether the thread stays unresolved"},
+								"side":       {Type: "string", Description: "Diff side", Enum: []string{"PARENT", "REVISION"}},
+								"patchset":   {Type: "integer", Description: "Patchset number the comment is on"},
+							},
+							Required: []string{"message"},
+						}},
 						"drafts":          {Type: "string", Description: "Draft handling mode", Enum: []string{"keep", "publish", "publish-all", "delete"}},
 						"ready":           {Type: "boolean", Description: "Mark WIP change as ready for review"},
 						"wip":             {Type: "boolean", Description: "Mark change as work-in-progress"},
@@ -1034,6 +1421,13 @@ func registeredTools() []toolDef {
 						"omit_duplicates": {Type: "boolean", Description: "Omit comments identical to existing ones"},
 					}),
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":          {Type: "string", Description: "Result status"},
+					"change_id":       {Type: "string", Description: "Change-Id of the change"},
+					"message":         {Type: "string", Description: "Review message posted"},
+					"labels":          {Type: "object", Description: "Votes applied, keyed by label name", AdditionalProperties: &schemaProp{Type: "integer"}},
+					"comments_posted": {Type: "integer", Description: "Number of inline comments posted"},
+				}},
 				Annotations: writeNonDestructiveAnnotations("Submit Gerrit Review"),
 			},
 			build: wrapHandler(buildReview),
@@ -1057,6 +1451,14 @@ func registeredTools() []toolDef {
 						"notify":     {Type: "string", Description: "Notification level (for publish)", Enum: []string{"none", "owner", "owner_reviewers", "all"}},
 					}),
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":    {Type: "string", Description: "Result status"},
+					"change_id": {Type: "string", Description: "Change-Id of the change"},
+					"action":    {Type: "string", Description: "Draft operation performed"},
+					"drafts":    {Type: "array", Description: "Draft comments, for list", Items: &schemaProp{Type: "object"}},
+					"draft":     {Type: "object", Description: "Single draft comment, for add"},
+					"count":     {Type: "integer", Description: "Number of drafts returned"},
+				}},
 				Annotations: destructiveAnnotations("Manage Draft Comments"),
 			},
 			build: wrapHandler(buildDrafts),
@@ -1090,6 +1492,11 @@ func registeredTools() []toolDef {
 					}),
 					Required: []string{"action"},
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":    {Type: "string", Description: "Result status"},
+					"action":    {Type: "string", Description: "Change action performed"},
+					"change_id": {Type: "string", Description: "Change-Id of the change"},
+				}},
 				Annotations: destructiveAnnotations("Change Lifecycle Action"),
 			},
 			build: wrapHandler(buildChangeAction),
@@ -1110,9 +1517,44 @@ func registeredTools() []toolDef {
 					}),
 					Required: []string{"path"},
 				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":   {Type: "string", Description: "Result status"},
+					"method":   {Type: "string", Description: "HTTP method sent"},
+					"path":     {Type: "string", Description: "REST API path requested"},
+					"response": {Description: "Parsed JSON response body, or response text"},
+				}},
 				Annotations: destructiveAnnotations("Raw Gerrit REST API"),
 			},
 			build: wrapHandler(buildAPI),
 		},
+		{
+			spec: toolSpec{
+				Name:        "gerrit_profiles",
+				Description: "List configured Gerrit host profiles and the default profile",
+				InputSchema: jsonSchema{
+					Type:       "object",
+					Properties: withCommonProps(map[string]schemaProp{}),
+				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":          {Type: "string", Description: "Result status"},
+					"default_profile": {Type: "string", Description: "Name of the default profile, if one is set"},
+					"profiles": {Type: "array", Description: "Configured profiles", Items: &schemaProp{Type: "object", Properties: map[string]schemaProp{
+						"name":              {Type: "string", Description: "Profile name"},
+						"host":              {Type: "string", Description: "Gerrit host"},
+						"username":          {Type: "string", Description: "Account username"},
+						"default":           {Type: "boolean", Description: "Whether this is the default profile"},
+						"retrigger_comment": {Type: "string", Description: "Comment used to retrigger CI"},
+					}}},
+				}},
+				Annotations: readOnlyAnnotations("List Gerrit Profiles"),
+			},
+			build: wrapHandler(buildProfiles),
+		},
 	}
+}
+
+type profilesArgs struct{}
+
+func buildProfiles(_ profilesArgs) ([]string, string, error) {
+	return []string{"profiles", "--json"}, "", nil
 }

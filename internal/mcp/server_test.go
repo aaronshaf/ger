@@ -180,6 +180,7 @@ func TestToolsList(t *testing.T) {
 		"gerrit_drafts":        {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 		"gerrit_change_action": {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 		"gerrit_api":           {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
+		"gerrit_profiles":      {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
 	}
 	if len(res.Tools) != len(expected) {
 		t.Fatalf("expected %d tools, got %d", len(expected), len(res.Tools))
