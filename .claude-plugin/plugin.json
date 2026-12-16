@@ -1,6 +1,6 @@
 {
   "name": "ger",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Claude Code skill and built-in MCP server for Gerrit Code Review using ger. Provides typed MCP tools with Code Mode TypeScript declarations, gerrit:// resources and subscriptions, workflow prompts, and SEP-3415 MCP Events (io.modelcontextprotocol/events).",
   "mcpServers": {
     "ger": {

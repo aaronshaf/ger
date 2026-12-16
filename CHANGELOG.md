@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.2
+
+### Generalized CI Failure Discovery
+
+- **Generic `ger failures` command:** Removed hardcoded Jenkins host/bot matching in favor of matching any `Verified-1` CI message containing an HTTP(S) URL, with an optional `--author <substring>` filter for targeting specific CI bots.
+- **Org-neutral defaults & docs:** Cleaned up example project names and CI test fixtures across docs and tests.
+
 ## 1.5.1
 
 ### Gerrit-Polite MCP Polling & Lint Cleanups
