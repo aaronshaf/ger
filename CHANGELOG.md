@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- Fixed a `golangci-lint` finding in the HTTP transport shutdown path and updated the live Gerrit integration test for the 13-tool MCP catalog. Binaries match 1.6.0 in behavior.
+
 ## 1.6.0
 
 ### MCP

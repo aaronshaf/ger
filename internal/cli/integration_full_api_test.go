@@ -701,8 +701,8 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 		// tools/list: 11 tools including gerrit_profiles, each with non-empty outputSchema
 		toolsRes := requireMCPResultMap(t, byID, 2, "tools/list")
 		toolsList, _ := toolsRes["tools"].([]any)
-		if len(toolsList) != 11 {
-			t.Fatalf("expected 11 tools, got %d", len(toolsList))
+		if len(toolsList) != 13 {
+			t.Fatalf("expected 13 tools, got %d", len(toolsList))
 		}
 		seenTools := make(map[string]bool, len(toolsList))
 		for _, item := range toolsList {

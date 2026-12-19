@@ -78,7 +78,7 @@ func (s *Server) ServeHTTPListener(ctx context.Context, ln net.Listener, cfg HTT
 	go func() {
 		select {
 		case <-ctx.Done():
-			sctx, cancel := context.WithTimeout(context.Background(), httpShutdownGrace)
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownGrace)
 			defer cancel()
 			_ = srv.Shutdown(sctx)
 		case <-done:
