@@ -41,7 +41,7 @@ Run `ger status` to confirm the connection and `ger doctor` to check auth, activ
 
 ### Built-in MCP Server (`ger mcp`)
 
-`ger` includes a zero-dependency stdio Model Context Protocol (MCP) server (supporting protocol versions `2024-11-05` through `2026-07-28`) for AI coding clients (Claude Code, Cursor, T3 Code, Codex, etc.):
+`ger` includes a zero-dependency Model Context Protocol (MCP) server (stdio, or Streamable HTTP with `--http`) (supporting protocol versions `2024-11-05` through `2026-07-28`) for AI coding clients (Claude Code, Cursor, T3 Code, Codex, etc.):
 
 ```json
 {
@@ -56,10 +56,12 @@ Run `ger status` to confirm the connection and `ger doctor` to check auth, activ
 
 Flags:
 - `--read-only`: expose only read-only tools in `tools/list` and reject mutating `tools/call` requests (pass `"args": ["mcp", "--read-only"]` for read-only agents).
+- `--http <addr>`: serve Streamable HTTP (`POST /mcp`) instead of stdio, for example `ger mcp --http 127.0.0.1:8787`. Requests must come from a loopback `Host`; set `GER_MCP_TOKEN` to require a bearer token (mandatory off loopback). `--allow-origin <origin>` adds a browser origin and `--max-concurrent <n>` caps simultaneous requests (default 8). See [docs/mcp-clients.md](docs/mcp-clients.md).
+- `--extensions <file>`: add REST-backed tools, such as Gerrit plugin endpoints, from a JSON file. See [docs/mcp-extensions](docs/mcp-extensions/README.md).
 - `--poll-interval <duration>`: polling interval for resource subscriptions (`resources/subscribe`) and `events/stream` (default `30s`, minimum `5s`). Idle `ger mcp` performs zero background polling; active subscriptions (max 16) and streams (max 4) use 1-HTTP-request lightweight checks (`--meta-only` / `--no-context`) with exponential backoff up to `5m` on errors.
 
 Capabilities:
-- **11 typed, Code Mode–ready tools:** `gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search`, `gerrit_files`, `gerrit_review`, `gerrit_drafts`, `gerrit_change_action`, `gerrit_api`, and `gerrit_profiles`. Every tool includes MCP tool annotations, a JSON `outputSchema`, and `structuredContent`.
+- **13 typed, Code Mode–ready tools:** `gerrit_show`, `gerrit_diff`, `gerrit_cat`, `gerrit_comments`, `gerrit_search` (raw query or structured `owner`/`status`/`project`/`after` filters), `gerrit_files` (files, revisions, and related changes), `gerrit_review`, `gerrit_drafts`, `gerrit_change_action` (including `set-ready`, `set-wip`, and `revert-submission`), `gerrit_reviewers` (list or suggest), `gerrit_bugs`, `gerrit_api`, and `gerrit_profiles`. Every tool includes MCP tool annotations, a JSON `outputSchema`, and `structuredContent`.
 - **Code Mode schema & TypeScript declarations:** Read `gerrit://schema/types.d.ts` for generated `declare namespace gerrit` TypeScript definitions or `gerrit://schema/tools.json` for the machine-readable catalog of tool schemas and event types.
 - **MCP Resources & Subscriptions:** Static resources (`gerrit://mine`, `gerrit://incoming`, `gerrit://profiles`, `gerrit://schema/types.d.ts`, `gerrit://schema/tools.json`) and change templates (`gerrit://changes/{change_id}`, `/diff`, `/comments`, `/files`, `/revisions`, `/file/{path}`; all supporting `?profile=<name>`), plus `resources/subscribe` / `resources/unsubscribe` emitting `notifications/resources/updated`.
 - **MCP Workflow Prompts:** `review-change`, `address-comments`, `summarize-change`, and `triage-incoming`.

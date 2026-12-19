@@ -1,0 +1,34 @@
+{
+  "tools": [
+    {
+      "name": "gerrit_code_owner_status",
+      "description": "Get per-file code owner approval status for a change (code-owners plugin)",
+      "path": "/changes/{change_id}/code_owners.status",
+      "params": [
+        {"name": "change_id", "in": "path", "required": true, "description": "Change number or Change-Id"}
+      ]
+    },
+    {
+      "name": "gerrit_code_owners_for_path",
+      "description": "List suggested code owners for a path on a branch (code-owners plugin)",
+      "path": "/projects/{project}/branches/{branch}/code_owners/{path*}",
+      "params": [
+        {"name": "project", "in": "path", "required": true, "description": "Project name"},
+        {"name": "branch", "in": "path", "required": true, "description": "Branch name, for example master"},
+        {"name": "path", "in": "path", "required": true, "description": "File path in the repository"},
+        {"name": "limit", "type": "integer", "description": "Maximum owners to return"}
+      ]
+    },
+    {
+      "name": "gerrit_check_code_owner",
+      "description": "Check whether an email is a code owner of a path (code-owners plugin)",
+      "path": "/projects/{project}/code_owners.check",
+      "params": [
+        {"name": "project", "in": "path", "required": true, "description": "Project name"},
+        {"name": "email", "required": true, "description": "Email address to check"},
+        {"name": "path", "required": true, "description": "File path in the repository"},
+        {"name": "branch", "description": "Branch name; defaults to HEAD"}
+      ]
+    }
+  ]
+}

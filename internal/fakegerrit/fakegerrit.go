@@ -57,6 +57,8 @@ type Server struct {
 	Patches           map[string]string
 	Messages          map[string][]gerrit.MessageInfo
 	Reviewers         map[string][]gerrit.ReviewerListItem
+	Suggestions       []gerrit.SuggestedReviewer
+	CommitMessages    map[string]string
 	Topics            map[string]string
 	Hashtags          map[string][]string
 	AttentionSet      map[string]map[string]gerrit.AttentionSetEntry
@@ -794,6 +796,30 @@ func (s *Server) handleChangesLocked(w http.ResponseWriter, r *http.Request, res
 	// GET /changes/{id}/reviewers
 	if len(parts) == 2 && parts[1] == "reviewers" && r.Method == http.MethodGet {
 		s.writeGerritJSON(w, s.Reviewers[numKey])
+		return
+	}
+
+	// GET /changes/{id}/suggest_reviewers
+	if len(parts) == 2 && parts[1] == "suggest_reviewers" && r.Method == http.MethodGet {
+		out := []gerrit.SuggestedReviewer{}
+		q := strings.ToLower(r.URL.Query().Get("q"))
+		for _, sg := range s.Suggestions {
+			if sg.Account != nil && strings.Contains(strings.ToLower(sg.Account.Name+sg.Account.Username), q) ||
+				sg.Group != nil && strings.Contains(strings.ToLower(sg.Group.Name), q) {
+				out = append(out, sg)
+			}
+		}
+		s.writeGerritJSON(w, out)
+		return
+	}
+
+	// GET /changes/{id}/message
+	if len(parts) == 2 && parts[1] == "message" && r.Method == http.MethodGet {
+		full := s.CommitMessages[numKey]
+		if full == "" {
+			full = ch.Subject + "\n\nChange-Id: " + ch.ChangeID + "\n"
+		}
+		s.writeGerritJSON(w, gerrit.CommitMessageInfo{Subject: ch.Subject, FullMessage: full})
 		return
 	}
 

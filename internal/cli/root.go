@@ -372,6 +372,8 @@ AUTO-DETECTION
 		newVoteCmd(env),
 		newFilesCmd(env),
 		newReviewersCmd(env),
+		newSuggestReviewersCmd(env),
+		newBugsCmd(env),
 		newAddReviewerCmd(env),
 		newRemoveReviewerCmd(env),
 		newProjectsCmd(env),

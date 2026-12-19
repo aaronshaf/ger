@@ -1,0 +1,12 @@
+{
+  "name": "ger",
+  "version": "1.6.0",
+  "description": "Gerrit Code Review tools, resources, and prompts backed by the ger CLI.",
+  "mcpServers": {
+    "ger": {
+      "command": "ger",
+      "args": ["mcp"]
+    }
+  },
+  "contextFileName": "GEMINI.md"
+}

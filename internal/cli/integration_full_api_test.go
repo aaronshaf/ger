@@ -474,6 +474,7 @@ func TestLocalGerritFullAPIIntegration(t *testing.T) {
 
 		// Commit message, patchset description, actions, blame, messages, check, index, pure-revert.
 		runCLI(t, workDir, "", "commit-msg", chNum, "--json").wantCode(t, apperr.ExitOK)
+		runCLI(t, workDir, "", "bugs", chNum, "--json").wantCode(t, apperr.ExitOK)
 		rCMXML := runCLI(t, workDir, "", "commit-msg", chNum, "--xml")
 		rCMXML.wantCode(t, apperr.ExitOK)
 		assertIntegrationXML(t, rCMXML.stdout)

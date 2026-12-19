@@ -181,6 +181,8 @@ func TestToolsList(t *testing.T) {
 		"gerrit_change_action": {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 		"gerrit_api":           {ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false, OpenWorldHint: true},
 		"gerrit_profiles":      {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_reviewers":     {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
+		"gerrit_bugs":          {ReadOnlyHint: true, DestructiveHint: false, IdempotentHint: true, OpenWorldHint: true},
 	}
 	if len(res.Tools) != len(expected) {
 		t.Fatalf("expected %d tools, got %d", len(expected), len(res.Tools))
@@ -311,6 +313,87 @@ func TestToolsCallDispatchAndErrors(t *testing.T) {
 			tool:        "gerrit_search",
 			args:        `{"query":"is:open","limit":-5}`,
 			wantErrCode: codeInvalidParams,
+		},
+		{
+			name:     "gerrit_search structured filters only",
+			tool:     "gerrit_search",
+			args:     `{"owner":"self","status":"open","project":"my proj","after":"2026-01-01","reviewer":"a@x.io","branch":"main","topic":"t","hashtag":"h","before":"2026-02-01"}`,
+			wantArgs: []string{"search", "--json", "--", `owner:self reviewer:a@x.io status:open project:"my proj" branch:main topic:t hashtag:h after:2026-01-01 before:2026-02-01`},
+		},
+		{
+			name:     "gerrit_search query plus filter",
+			tool:     "gerrit_search",
+			args:     `{"query":"is:wip","status":"open","limit":3}`,
+			wantArgs: []string{"search", "--limit", "3", "--json", "--", "is:wip status:open"},
+		},
+		{
+			name:        "gerrit_search filter with quote",
+			tool:        "gerrit_search",
+			args:        `{"topic":"a\"b"}`,
+			wantErrCode: codeInvalidParams,
+		},
+		// gerrit_reviewers
+		{
+			name:     "gerrit_reviewers list",
+			tool:     "gerrit_reviewers",
+			args:     `{"change_id":"9"}`,
+			wantArgs: []string{"reviewers", "--json", "--", "9"},
+		},
+		{
+			name:     "gerrit_reviewers suggest",
+			tool:     "gerrit_reviewers",
+			args:     `{"change_id":"9","suggest":"ada","limit":4}`,
+			wantArgs: []string{"suggest-reviewers", "--query", "ada", "--limit", "4", "--json", "--", "9"},
+		},
+		{
+			name:     "gerrit_reviewers suggest without limit",
+			tool:     "gerrit_reviewers",
+			args:     `{"suggest":"ada"}`,
+			wantArgs: []string{"suggest-reviewers", "--query", "ada", "--json"},
+		},
+		{
+			name:        "gerrit_reviewers negative limit",
+			tool:        "gerrit_reviewers",
+			args:        `{"limit":-1}`,
+			wantErrCode: codeInvalidParams,
+		},
+		// gerrit_bugs
+		{
+			name:     "gerrit_bugs defaults",
+			tool:     "gerrit_bugs",
+			args:     `{"change_id":"9"}`,
+			wantArgs: []string{"bugs", "--json", "--", "9"},
+		},
+		{
+			name:     "gerrit_bugs patterns",
+			tool:     "gerrit_bugs",
+			args:     `{"patterns":["A-(\\d+)","B"]}`,
+			wantArgs: []string{"bugs", "--pattern", `A-(\d+)`, "--pattern", "B", "--json"},
+		},
+		// new change actions
+		{
+			name:     "action set-ready",
+			tool:     "gerrit_change_action",
+			args:     `{"action":"set-ready","change_id":"12","message":"ready"}`,
+			wantArgs: []string{"set-ready", "-m", "ready", "--json", "--", "12"},
+		},
+		{
+			name:     "action set-wip",
+			tool:     "gerrit_change_action",
+			args:     `{"action":"set-wip"}`,
+			wantArgs: []string{"set-wip", "--json"},
+		},
+		{
+			name:     "action revert-submission",
+			tool:     "gerrit_change_action",
+			args:     `{"action":"revert-submission","change_id":"12","message":"undo","notify":"none"}`,
+			wantArgs: []string{"revert-submission", "-m", "undo", "--notify", "none", "--json", "--", "12"},
+		},
+		{
+			name:     "action revert-submission bare",
+			tool:     "gerrit_change_action",
+			args:     `{"action":"revert-submission"}`,
+			wantArgs: []string{"revert-submission", "--json"},
 		},
 		// gerrit_files
 		{

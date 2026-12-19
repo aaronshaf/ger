@@ -85,6 +85,7 @@ type Server struct {
 	pollInterval time.Duration
 	now          func() time.Time
 	events       *eventEngine
+	opts         []Option
 
 	writeMu sync.Mutex
 	writer  io.Writer
@@ -130,6 +131,7 @@ func NewServer(version string, run Runner, opts ...Option) *Server {
 		now:          time.Now,
 		inFlight:     map[string]*inFlightReq{},
 		subs:         map[string]string{},
+		opts:         opts,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -933,14 +935,47 @@ func buildComments(a commentsArgs) ([]string, string, error) {
 }
 
 type searchArgs struct {
-	Query string `json:"query"`
-	Limit int    `json:"limit"`
+	Query    string `json:"query"`
+	Limit    int    `json:"limit"`
+	Owner    string `json:"owner"`
+	Reviewer string `json:"reviewer"`
+	Status   string `json:"status"`
+	Project  string `json:"project"`
+	Branch   string `json:"branch"`
+	Topic    string `json:"topic"`
+	Hashtag  string `json:"hashtag"`
+	After    string `json:"after"`
+	Before   string `json:"before"`
+}
+
+// searchOperators lists the structured search fields in a fixed order so the generated query is stable.
+func (a searchArgs) searchOperators() [][2]string {
+	return [][2]string{
+		{"owner", a.Owner}, {"reviewer", a.Reviewer}, {"status", a.Status}, {"project", a.Project},
+		{"branch", a.Branch}, {"topic", a.Topic}, {"hashtag", a.Hashtag}, {"after", a.After}, {"before", a.Before},
+	}
 }
 
 func buildSearch(a searchArgs) ([]string, string, error) {
-	q := strings.TrimSpace(a.Query)
-	if q == "" {
-		return nil, "", errors.New("query is required")
+	terms := []string{}
+	if q := strings.TrimSpace(a.Query); q != "" {
+		terms = append(terms, q)
+	}
+	for _, op := range a.searchOperators() {
+		v := strings.TrimSpace(op[1])
+		if v == "" {
+			continue
+		}
+		if strings.ContainsAny(v, "\"\n\r") {
+			return nil, "", fmt.Errorf("%s must not contain quotes or newlines", op[0])
+		}
+		if strings.ContainsAny(v, " \t") {
+			v = `"` + v + `"`
+		}
+		terms = append(terms, op[0]+":"+v)
+	}
+	if len(terms) == 0 {
+		return nil, "", errors.New("query or at least one filter is required")
 	}
 	if a.Limit < 0 {
 		return nil, "", errors.New("limit must be positive")
@@ -950,7 +985,40 @@ func buildSearch(a searchArgs) ([]string, string, error) {
 		args = append(args, "--limit", strconv.Itoa(a.Limit))
 	}
 	args = append(args, "--json")
-	return appendPositional(args, q), "", nil
+	return appendPositional(args, strings.Join(terms, " ")), "", nil
+}
+
+type reviewersArgs struct {
+	ChangeID string `json:"change_id"`
+	Suggest  string `json:"suggest"`
+	Limit    int    `json:"limit"`
+}
+
+func buildReviewers(a reviewersArgs) ([]string, string, error) {
+	if a.Limit < 0 {
+		return nil, "", errors.New("limit must be positive")
+	}
+	if q := strings.TrimSpace(a.Suggest); q != "" {
+		args := []string{"suggest-reviewers", "--query", q}
+		if a.Limit > 0 {
+			args = append(args, "--limit", strconv.Itoa(a.Limit))
+		}
+		return appendOptionalChangeID(append(args, "--json"), a.ChangeID), "", nil
+	}
+	return appendOptionalChangeID([]string{"reviewers", "--json"}, a.ChangeID), "", nil
+}
+
+type bugsArgs struct {
+	ChangeID string   `json:"change_id"`
+	Patterns []string `json:"patterns"`
+}
+
+func buildBugs(a bugsArgs) ([]string, string, error) {
+	args := []string{"bugs"}
+	for _, p := range a.Patterns {
+		args = append(args, "--pattern", p)
+	}
+	return appendOptionalChangeID(append(args, "--json"), a.ChangeID), "", nil
 }
 
 type filesArgs struct {
@@ -1166,7 +1234,7 @@ func buildChangeAction(a changeActionArgs) ([]string, string, error) {
 	switch action {
 	case "submit":
 		return appendOptionalChangeID([]string{"submit", "--json"}, cid), "", nil
-	case "abandon", "restore":
+	case "abandon", "restore", "set-ready", "set-wip":
 		args = []string{action}
 		if a.Message != "" {
 			args = append(args, "-m", a.Message)
@@ -1188,6 +1256,15 @@ func buildChangeAction(a changeActionArgs) ([]string, string, error) {
 		}
 		if a.Topic != "" {
 			args = append(args, "--topic", a.Topic)
+		}
+		if a.Notify != "" {
+			args = append(args, "--notify", a.Notify)
+		}
+		return appendOptionalChangeID(append(args, "--json"), cid), "", nil
+	case "revert-submission":
+		args = []string{"revert-submission"}
+		if a.Message != "" {
+			args = append(args, "-m", a.Message)
 		}
 		if a.Notify != "" {
 			args = append(args, "--notify", a.Notify)
@@ -1434,10 +1511,18 @@ func registeredTools() []toolDef {
 				InputSchema: jsonSchema{
 					Type: "object",
 					Properties: withCommonProps(map[string]schemaProp{
-						"query": {Type: "string", Description: "Gerrit search query (e.g. 'is:open owner:self')"},
-						"limit": {Type: "integer", Description: "Maximum number of changes to return"},
+						"query":    {Type: "string", Description: "Gerrit search query (e.g. 'is:open owner:self'). Optional when a structured filter is given; filters are ANDed with it"},
+						"limit":    {Type: "integer", Description: "Maximum number of changes to return"},
+						"owner":    {Type: "string", Description: "Filter by change owner (e.g. 'self' or an email)"},
+						"reviewer": {Type: "string", Description: "Filter by reviewer"},
+						"status":   {Type: "string", Description: "Filter by status", Enum: []string{"open", "merged", "abandoned", "closed", "pending"}},
+						"project":  {Type: "string", Description: "Filter by project"},
+						"branch":   {Type: "string", Description: "Filter by branch"},
+						"topic":    {Type: "string", Description: "Filter by topic"},
+						"hashtag":  {Type: "string", Description: "Filter by hashtag"},
+						"after":    {Type: "string", Description: "Only changes updated after this date (e.g. 2026-01-31)"},
+						"before":   {Type: "string", Description: "Only changes updated before this date (e.g. 2026-01-31)"},
 					}),
-					Required: []string{"query"},
 				},
 				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
 					"status":  {Type: "string", Description: "Result status"},
@@ -1584,7 +1669,7 @@ func registeredTools() []toolDef {
 						"action": {
 							Type:        "string",
 							Description: "Change action to perform",
-							Enum:        []string{"submit", "abandon", "restore", "rebase", "revert", "move", "cherry-pick", "topic", "hashtags", "attention", "private", "add-reviewer", "remove-reviewer"},
+							Enum:        []string{"submit", "abandon", "restore", "set-ready", "set-wip", "rebase", "revert", "revert-submission", "move", "cherry-pick", "topic", "hashtags", "attention", "private", "add-reviewer", "remove-reviewer"},
 						},
 						"change_id":       {Type: "string", Description: "Change number, Change-Id, or URL"},
 						"message":         {Type: "string", Description: "Action message or reason"},
@@ -1611,6 +1696,48 @@ func registeredTools() []toolDef {
 				Annotations: destructiveAnnotations("Change Lifecycle Action"),
 			},
 			build: wrapHandler(buildChangeAction),
+		},
+		{
+			spec: toolSpec{
+				Name:        "gerrit_reviewers",
+				Description: "List reviewers on a Gerrit change, or suggest reviewers and groups matching a query",
+				InputSchema: jsonSchema{
+					Type: "object",
+					Properties: withCommonProps(map[string]schemaProp{
+						"change_id": {Type: "string", Description: "Change number, Change-Id, or URL"},
+						"suggest":   {Type: "string", Description: "Search text; when set, returns reviewer suggestions instead of the current reviewers"},
+						"limit":     {Type: "integer", Description: "Maximum suggestions to return (with suggest)"},
+					}),
+				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":      {Type: "string", Description: "Result status"},
+					"change_id":   {Type: "string", Description: "Change-Id of the change"},
+					"reviewers":   {Type: "array", Description: "Current reviewers, without suggest", Items: &schemaProp{Type: "object"}},
+					"suggestions": {Type: "array", Description: "Suggested accounts and groups, with suggest", Items: &schemaProp{Type: "object"}},
+				}},
+				Annotations: readOnlyAnnotations("List or Suggest Reviewers"),
+			},
+			build: wrapHandler(buildReviewers),
+		},
+		{
+			spec: toolSpec{
+				Name:        "gerrit_bugs",
+				Description: "Extract bug and issue references from a Gerrit change's commit message",
+				InputSchema: jsonSchema{
+					Type: "object",
+					Properties: withCommonProps(map[string]schemaProp{
+						"change_id": {Type: "string", Description: "Change number, Change-Id, or URL"},
+						"patterns":  {Type: "array", Description: "Regular expressions for bug IDs (capture group 1 is the ID). Replaces the default Bug/Fixes/Closes footer and Jira-key matching", Items: &schemaProp{Type: "string"}},
+					}),
+				},
+				OutputSchema: &jsonSchema{Type: "object", Properties: map[string]schemaProp{
+					"status":    {Type: "string", Description: "Result status"},
+					"change_id": {Type: "string", Description: "Change-Id of the change"},
+					"bugs":      {Type: "array", Description: "Bug references with id and source", Items: &schemaProp{Type: "object"}},
+				}},
+				Annotations: readOnlyAnnotations("Extract Bug References"),
+			},
+			build: wrapHandler(buildBugs),
 		},
 		{
 			spec: toolSpec{

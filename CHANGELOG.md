@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.6.0
+
+### MCP
+
+- **Streamable HTTP transport:** `ger mcp --http <addr>` serves `POST /mcp` (JSON or `text/event-stream` responses). It checks `Host` and `Origin`, requires `GER_MCP_TOKEN` as a bearer token off loopback, and caps concurrent requests (`--max-concurrent`) and `events/stream` requests. `--allow-origin` adds trusted browser origins.
+- **Extension tools:** `ger mcp --extensions <file>` registers REST-backed tools (for example Gerrit plugin endpoints) from JSON. Templates for the code-owners and tasks plugins are in `docs/mcp-extensions/`.
+- **Structured search:** `gerrit_search` accepts `owner`, `reviewer`, `status`, `project`, `branch`, `topic`, `hashtag`, `after`, and `before`; `query` is optional when a filter is set.
+- **New change actions:** `gerrit_change_action` supports `set-ready`, `set-wip`, and `revert-submission`.
+- **New tools:** `gerrit_reviewers` (list reviewers or suggest them) and `gerrit_bugs`. The tool count is now 13, and 9 are read-only.
+
+### CLI
+
+- **`ger suggest-reviewers`:** suggests reviewers and groups through `GET /changes/{id}/suggest_reviewers` (pretty, `--json`, `--xml`).
+- **`ger bugs`:** lists bug references from a change's commit message, with optional `--pattern` regular expressions.
+
+### Packaging
+
+- Added `gemini-extension.json`, `GEMINI.md`, the `gerrit-setup` skill, `docs/mcp-clients.md`, and ADR 0024.
+
 ## 1.5.2
 
 ### Generalized CI Failure Discovery

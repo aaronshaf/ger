@@ -355,8 +355,8 @@ func TestMCPCommandEndToEndAndErrors(t *testing.T) {
 	roResp := parseRPCResponsesByID(t, ro.stdout)
 	listRes := roResp[21]["result"].(map[string]any)
 	tools := listRes["tools"].([]any)
-	if len(tools) != 7 {
-		t.Fatalf("read-only tools/list count = %d, want 7", len(tools))
+	if len(tools) != 9 {
+		t.Fatalf("read-only tools/list count = %d, want 9", len(tools))
 	}
 	for _, tool := range tools {
 		tm := tool.(map[string]any)

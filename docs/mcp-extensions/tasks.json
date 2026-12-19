@@ -1,0 +1,12 @@
+{
+  "tools": [
+    {
+      "name": "gerrit_task_tree",
+      "description": "Get the task tree attached to a change (tasks plugin)",
+      "path": "/changes/{change_id}/tasks",
+      "params": [
+        {"name": "change_id", "in": "path", "required": true, "description": "Change number or Change-Id"}
+      ]
+    }
+  ]
+}

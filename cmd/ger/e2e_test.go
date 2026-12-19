@@ -569,8 +569,8 @@ func TestE2EMCPServerStdio(t *testing.T) {
 
 	listRes := resp[2]["result"].(map[string]any)
 	tools := listRes["tools"].([]any)
-	if len(tools) != 7 {
-		t.Fatalf("read-only tool count = %d, want 7", len(tools))
+	if len(tools) != 9 {
+		t.Fatalf("read-only tool count = %d, want 9", len(tools))
 	}
 	for _, tool := range tools {
 		tm := tool.(map[string]any)

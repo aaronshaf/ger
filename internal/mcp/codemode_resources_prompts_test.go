@@ -193,8 +193,8 @@ func TestReadOnlyModeFiltersToolsAndCalls(t *testing.T) {
 	out := serveLines(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	var list toolsListResult
 	rpcResult(t, out[0], &list)
-	if len(list.Tools) != 7 {
-		t.Fatalf("expected 7 read-only tools, got %d", len(list.Tools))
+	if len(list.Tools) != 9 {
+		t.Fatalf("expected 9 read-only tools, got %d", len(list.Tools))
 	}
 	for _, tool := range list.Tools {
 		if !tool.Annotations.ReadOnlyHint {
@@ -788,7 +788,7 @@ func TestGenerateTypeScriptDefsForRegisteredTools(t *testing.T) {
 		"reply_to?: string;",
 		"message: string;",
 		"labels?: Record<string, number>;",
-		"query: string;",
+		"query?: string;",
 		"/** List configured Gerrit host profiles and the default profile */",
 		"retrigger_comment?: string;",
 	}
@@ -859,7 +859,7 @@ func TestGenerateToolCatalogJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(full), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.Tools) != 11 || parsed.Tools[0].OutputSchema == nil {
+	if len(parsed.Tools) != 13 || parsed.Tools[0].OutputSchema == nil {
 		t.Fatalf("catalog should list every tool with output schemas, got %d", len(parsed.Tools))
 	}
 }
